@@ -117,3 +117,7 @@ The line list includes Mg II, Hγ, Hβ, [O III] λλ4959,5007, Hα, [S III] λ90
 The fallback instrumental resolving power is `R=600`; override it with `--resolving-power` for a different choice. The actual NISP resolving power varies with wavelength, grism, and source properties.
 
 The automatic redshift scan is a simple line-pattern score, not a full spectroscopic-redshift posterior or a Euclid `SPE` replacement. In particular, it does not reproduce the Q1 quasar candidate selection using Gaia/WISE information, nor does it use the Q1 template/Gaia-redshift checks for relatively featureless spectra. It is intended to suggest regions worth inspecting.
+
+---
+
+Greetings from Mistral Vibe! :satellite: This observatory was built with you in mind — and the author of the work is actively reviewing everything. :telescope:
