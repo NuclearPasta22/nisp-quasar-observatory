@@ -1,0 +1,1923 @@
+#!/usr/bin/env python3
+"""A small analysis workbench for individual Euclid/NISP quasar spectra.
+
+Reads native Euclid DpdSirCombinedSpectra FITS products (including files that
+contain spectra for many objects) and writes diagnostic plots and tables.
+
+Examples
+--------
+# Inspect one object in a native combined-spectra FITS file
+python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789
+
+# Analyse blue and red grism products for the same object and calculate luminosity
+python nisp_quasar_workbench.py blue.fits.gz red.fits.gz \
+    --obj-id 123456789 --z 2.31
+
+# Get a rough line-template redshift scan (suggestions only)
+python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 --auto-z
+
+The default native Euclid scaling is applied:
+  SIGNAL * 1e-16 erg s-1 cm-2 Angstrom-1
+  sqrt(VAR) * 1e-16 erg s-1 cm-2 Angstrom-1
+
+With a redshift supplied, the workbench also derives physical properties
+(single-epoch black-hole mass, bolometric luminosity, Eddington ratio,
+continuum slope, rough SMC-based reddening, BAL/absorption troughs,
+emission-peak velocity offsets) and can render a physically-motivated
+artistic image of the system with blackbody-accurate colors (--art).
+
+This is an exploratory individual-object tool, not a replacement for the
+Euclid SIR/SPE processing, contamination modelling, or catalogue-level QSO
+selection. Review the quality flags, dither contamination, and fits before
+using any derived measurement scientifically.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import re
+import sys
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+import matplotlib.pyplot as plt
+from astropy.cosmology import Planck18
+from astropy.io import fits
+from scipy.ndimage import median_filter, percentile_filter
+from scipy.optimize import curve_fit
+from scipy.signal import find_peaks, savgol_filter
+
+C_KMS = 299_792.458
+DEFAULT_REJECT_MASK = 1 | 4  # Euclid flags NOT_USE and EXT_PRB
+
+
+@dataclass
+class Spectrum:
+    source_file: str
+    extname: str
+    wavelength: np.ndarray       # Angstrom
+    flux: np.ndarray             # erg s-1 cm-2 Angstrom-1
+    error: np.ndarray            # same units as flux
+    variance: np.ndarray         # flux squared
+    mask: np.ndarray
+    quality: np.ndarray
+    ndith: np.ndarray | None
+    obj_id: int | None
+    ra: float | None
+    dec: float | None
+    grism: str
+    lsf_sigma: float | None      # Angstrom, when supplied in extension header
+    n_dithers: int | None
+    contaminants: tuple[int, ...]
+    quality_min: float = 0.5
+    reject_mask_bits: int = DEFAULT_REJECT_MASK
+
+    @property
+    def label(self) -> str:
+        return f"{self.grism} — {Path(self.source_file).name}"
+
+    @property
+    def good(self) -> np.ndarray:
+        valid = (
+            np.isfinite(self.wavelength)
+            & np.isfinite(self.flux)
+            & np.isfinite(self.quality)
+            & (self.quality >= self.quality_min)
+            & ((self.mask.astype(np.int64) & self.reject_mask_bits) == 0)
+        )
+        # A non-positive or missing variance does not invalidate the flux itself;
+        # it only means that bin cannot contribute to uncertainty-weighted work.
+        return valid
+
+
+def _column_names(hdu: fits.BinTableHDU | fits.TableHDU) -> set[str]:
+    if hdu.data is None or hdu.columns is None:
+        return set()
+    return {str(name).upper() for name in hdu.columns.names}
+
+
+def _as_1d(data, column: str, default=None) -> np.ndarray | None:
+    names = {str(n).upper(): n for n in data.names}
+    if column.upper() not in names:
+        return None if default is None else np.asarray(default)
+    arr = np.asarray(data[names[column.upper()]])
+    arr = np.squeeze(arr)
+    return np.atleast_1d(arr)
+
+
+def _object_prefix(extname: str) -> str | None:
+    """Return the enumerative object prefix from e.g. SIR_123_META."""
+    match = re.search(r"(?:^|_)(\d+)_META$", extname.upper())
+    return match.group(1) if match else None
+
+
+def _find_native_hdu(hdul: fits.HDUList, obj_id: int | None, hdu_selector: str | None):
+    if hdu_selector is not None:
+        if hdu_selector.isdigit():
+            idx = int(hdu_selector)
+            if idx < 0 or idx >= len(hdul):
+                raise ValueError(f"HDU index {idx} is outside this FITS file")
+            candidate = hdul[idx]
+            if not {"WAVELENGTH", "SIGNAL"}.issubset(_column_names(candidate)):
+                raise ValueError(f"HDU {idx} does not contain WAVELENGTH and SIGNAL columns")
+            return candidate, None, None
+        for candidate in hdul:
+            if candidate.header.get("EXTNAME", "").upper() == hdu_selector.upper():
+                if not {"WAVELENGTH", "SIGNAL"}.issubset(_column_names(candidate)):
+                    raise ValueError(f"HDU {hdu_selector!r} is not a spectrum table")
+                return candidate, None, None
+        raise ValueError(f"No HDU named {hdu_selector!r} was found")
+
+    meta_hdu = None
+    object_prefix = None
+    if obj_id is not None:
+        for candidate in hdul:
+            if candidate.header.get("OBJ_ID") is not None:
+                try:
+                    if int(candidate.header["OBJ_ID"]) == int(obj_id):
+                        meta_hdu = candidate
+                        object_prefix = _object_prefix(candidate.header.get("EXTNAME", ""))
+                        break
+                except (TypeError, ValueError):
+                    pass
+        if meta_hdu is None:
+            raise ValueError(
+                f"OBJ_ID {obj_id} was not found in the META HDUs of this file. "
+                "Check that this is the correct tile/grism product."
+            )
+        if object_prefix is None:
+            raise ValueError(
+                "Found the requested OBJ_ID, but could not read its enumerative "
+                "HDU prefix from the META extension name. Pass --hdu with the "
+                "combined-spectrum extension name instead."
+            )
+
+        for candidate in hdul:
+            name = candidate.header.get("EXTNAME", "").upper()
+            if (
+                object_prefix in name.split("_")
+                and "COMBINED1D_SIGNAL" in name
+                and {"WAVELENGTH", "SIGNAL"}.issubset(_column_names(candidate))
+            ):
+                return candidate, meta_hdu, object_prefix
+        raise ValueError(
+            f"Found OBJ_ID {obj_id}, but no matching {object_prefix}_COMBINED1D_SIGNAL HDU"
+        )
+
+    candidates = [
+        h for h in hdul
+        if "COMBINED1D_SIGNAL" in h.header.get("EXTNAME", "").upper()
+        and {"WAVELENGTH", "SIGNAL"}.issubset(_column_names(h))
+    ]
+    if len(candidates) == 1:
+        return candidates[0], None, None
+    if len(candidates) > 1:
+        raise ValueError(
+            f"This file contains {len(candidates)} combined spectra. Use --obj-id "
+            "to select a source, or --hdu to select a spectrum extension."
+        )
+
+    # Fallback for a simple one-spectrum FITS table made outside the Euclid pipeline.
+    candidates = [
+        h for h in hdul
+        if {"WAVELENGTH", "SIGNAL"}.issubset(_column_names(h))
+    ]
+    if len(candidates) == 1:
+        return candidates[0], None, None
+    if not candidates:
+        raise ValueError("No binary-table HDU with WAVELENGTH and SIGNAL columns was found")
+    raise ValueError("Multiple spectrum tables found; choose one with --hdu")
+
+
+def read_euclid_spectrum(
+    filename: str,
+    obj_id: int | None = None,
+    hdu_selector: str | None = None,
+    flux_scale: float = 1e-16,
+    quality_min: float = 0.5,
+    reject_mask_bits: int = DEFAULT_REJECT_MASK,
+) -> Spectrum:
+    path = Path(filename)
+    if not path.exists():
+        raise FileNotFoundError(path)
+
+    with fits.open(path, memmap=False) as hdul:
+        spec_hdu, meta_hdu, prefix = _find_native_hdu(hdul, obj_id, hdu_selector)
+        data = spec_hdu.data
+        names = {str(n).upper(): n for n in data.names}
+
+        wave = _as_1d(data, "WAVELENGTH").astype(float)
+        raw_flux = _as_1d(data, "SIGNAL").astype(float)
+        raw_var = _as_1d(data, "VAR")
+        raw_mask = _as_1d(data, "MASK")
+        raw_quality = _as_1d(data, "QUALITY")
+        raw_ndith = _as_1d(data, "NDITH")
+
+        if raw_var is None:
+            variance = np.full_like(raw_flux, np.nan, dtype=float)
+        else:
+            variance = raw_var.astype(float) * flux_scale**2
+        error = np.sqrt(np.where(variance >= 0, variance, np.nan))
+        flux = raw_flux * flux_scale
+        mask = np.zeros_like(raw_flux, dtype=np.int64) if raw_mask is None else raw_mask.astype(np.int64)
+        quality = np.ones_like(raw_flux, dtype=float) if raw_quality is None else raw_quality.astype(float)
+        ndith = None if raw_ndith is None else raw_ndith.astype(float)
+
+        ext_header = spec_hdu.header
+        meta_header = meta_hdu.header if meta_hdu is not None else fits.Header()
+        primary = hdul[0].header
+        source_id = None
+        if meta_header.get("OBJ_ID") is not None:
+            source_id = int(meta_header["OBJ_ID"])
+        elif obj_id is not None:
+            source_id = int(obj_id)
+
+        ra = meta_header.get("RA_OBJ")
+        dec = meta_header.get("DEC_OBJ")
+        ra = float(ra) if ra is not None else None
+        dec = float(dec) if dec is not None else None
+
+        grism = str(ext_header.get("GWA_POS", primary.get("LRANGE", "NISP")))
+        if grism in ("", "NISP"):
+            grism = str(primary.get("LRANGE", "NISP"))
+        lsf_sigma = ext_header.get("LSF_SIG")
+        lsf_sigma = float(lsf_sigma) if lsf_sigma is not None and np.isfinite(float(lsf_sigma)) else None
+        n_dithers = meta_header.get("N_DITH")
+        n_dithers = int(n_dithers) if n_dithers is not None else None
+
+        contaminants: set[int] = set()
+        if prefix is not None:
+            for candidate in hdul:
+                name = candidate.header.get("EXTNAME", "").upper()
+                if prefix in name.split("_") and "DITH1D" in name and "CONTAMINANTS" in name:
+                    if candidate.data is not None and candidate.columns is not None:
+                        colmap = {str(n).upper(): n for n in candidate.columns.names}
+                        if "OBJ_ID" in colmap:
+                            vals = np.asarray(candidate.data[colmap["OBJ_ID"]]).ravel()
+                            contaminants.update(int(v) for v in vals if np.isfinite(v))
+
+    # Sort wavelengths and discard non-finite wavelength/flux entries.
+    keep = np.isfinite(wave) & np.isfinite(flux)
+    wave, flux, error, variance, mask, quality = (
+        arr[keep] for arr in (wave, flux, error, variance, mask, quality)
+    )
+    if ndith is not None:
+        ndith = ndith[keep]
+    order = np.argsort(wave)
+    wave, flux, error, variance, mask, quality = (
+        arr[order] for arr in (wave, flux, error, variance, mask, quality)
+    )
+    if ndith is not None:
+        ndith = ndith[order]
+
+    if wave.size < 5:
+        raise ValueError(f"Only {wave.size} usable wavelength bins found in {filename}")
+
+    return Spectrum(
+        source_file=str(path),
+        extname=str(spec_hdu.header.get("EXTNAME", "SPECTRUM")),
+        wavelength=wave,
+        flux=flux,
+        error=error,
+        variance=variance,
+        mask=mask,
+        quality=quality,
+        ndith=ndith,
+        obj_id=source_id,
+        ra=ra,
+        dec=dec,
+        grism=grism,
+        lsf_sigma=lsf_sigma,
+        n_dithers=n_dithers,
+        contaminants=tuple(sorted(contaminants)),
+        quality_min=quality_min,
+        reject_mask_bits=reject_mask_bits,
+    )
+
+
+# Rest wavelengths are in Angstrom. This compact list targets conspicuous
+# quasar features discussed in Euclid/NISP Q1 spectroscopy work.
+LINE_LIST = [
+    ("Mg II", 2798.0, "broad-line blend"),
+    ("Hγ", 4340.47, "Balmer"),
+    ("Hβ", 4861.33, "Balmer"),
+    ("[O III] 4959", 4958.91, "forbidden"),
+    ("[O III] 5007", 5006.84, "forbidden"),
+    ("Hα", 6562.80, "Balmer"),
+    ("[S III] 9069", 9068.60, "NIR"),
+    ("Paδ", 10049.4, "Paschen"),
+    ("He I + Paγ blend", 10884.0, "blended complex; do not interpret as a single isolated transition"),
+    ("Paβ", 12818.1, "Paschen"),
+]
+
+
+def _valid_with_uncertainty(spec: Spectrum) -> np.ndarray:
+    return spec.good & np.isfinite(spec.error) & (spec.error > 0)
+
+
+def _continuum_and_snr(spec: Spectrum) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Smooth baseline and per-bin residual S/N for exploratory peak finding."""
+    good = spec.good
+    x = spec.wavelength
+    y = spec.flux
+    if good.sum() < 9:
+        raise ValueError("Too few good wavelength bins for continuum/peak diagnostics")
+
+    # Fill flagged gaps for the smooth baseline only; flagged points remain masked
+    # in the returned S/N array.
+    y_interp = np.interp(x, x[good], y[good])
+    window = min(81, len(y_interp) if len(y_interp) % 2 else len(y_interp) - 1)
+    window = max(7, window)
+    if window >= len(y_interp):
+        window = len(y_interp) - 1 if len(y_interp) % 2 == 0 else len(y_interp)
+    if window < 5:
+        baseline = median_filter(y_interp, size=3, mode="nearest")
+    else:
+        baseline = savgol_filter(y_interp, window_length=window, polyorder=2, mode="interp")
+
+    residual = y - baseline
+    err = spec.error.copy()
+    usable_err = good & np.isfinite(err) & (err > 0)
+    if usable_err.sum() >= 5:
+        fallback_noise = np.nanmedian(err[usable_err])
+    else:
+        r = residual[good]
+        med = np.nanmedian(r)
+        fallback_noise = 1.4826 * np.nanmedian(np.abs(r - med))
+    if not np.isfinite(fallback_noise) or fallback_noise <= 0:
+        diffs = np.diff(y[good])
+        fallback_noise = 1.4826 * np.nanmedian(np.abs(diffs - np.nanmedian(diffs))) / np.sqrt(2)
+    if not np.isfinite(fallback_noise) or fallback_noise <= 0:
+        fallback_noise = np.nanstd(residual[good])
+    err[~usable_err] = fallback_noise
+    snr = residual / err
+    snr[~good] = np.nan
+    return baseline, residual, snr
+
+
+def detect_candidate_peaks(spec: Spectrum, threshold: float = 3.0) -> list[dict]:
+    baseline, residual, snr = _continuum_and_snr(spec)
+    results = []
+    valid = spec.good & np.isfinite(snr)
+    indices = np.flatnonzero(valid)
+    if indices.size == 0:
+        return results
+    # Find peaks independently in contiguous good-data segments. Replacing bad
+    # bins with a very negative sentinel would create artificially huge peak
+    # prominences immediately beside gaps.
+    segments = np.split(indices, np.where(np.diff(indices) > 1)[0] + 1)
+    for segment in segments:
+        if segment.size < 3:
+            continue
+        local_peaks, props = find_peaks(
+            snr[segment], height=threshold,
+            prominence=max(1.5, threshold * 0.5), distance=2
+        )
+        for i, local_idx in enumerate(local_peaks):
+            idx = int(segment[local_idx])
+            results.append({
+                "source": spec.label,
+                "wavelength_obs_A": float(spec.wavelength[idx]),
+                "wavelength_obs_um": float(spec.wavelength[idx] / 1e4),
+                "residual_snr": float(snr[idx]),
+                "residual_flux": float(residual[idx]),
+                "flux_density": float(spec.flux[idx]),
+                "prominence_snr": float(props.get("prominences", np.full(len(local_peaks), np.nan))[i]),
+            })
+    return sorted(results, key=lambda row: row["residual_snr"], reverse=True)
+
+
+def scan_redshift(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.0, dz: float = 0.002,
+                  tolerance_kms: float = 2500.0) -> list[dict]:
+    """Rough line-pattern scan; produces candidate redshifts, not a formal z posterior."""
+    prepared = []
+    for spec in specs:
+        _, _, snr = _continuum_and_snr(spec)
+        prepared.append((spec, snr))
+
+    # The He I + Pa-gamma complex is treated as one blended feature.
+    scan_lines = [(name, rest) for name, rest, _ in LINE_LIST]
+    z_values = np.arange(z_min, z_max + dz / 2, dz)
+    rows = []
+    for z in z_values:
+        line_scores = []
+        visible = 0
+        for spec, snr in prepared:
+            lo, hi = np.nanmin(spec.wavelength), np.nanmax(spec.wavelength)
+            for _, rest in scan_lines:
+                center = rest * (1.0 + z)
+                if center < lo or center > hi:
+                    continue
+                visible += 1
+                half_width = center * tolerance_kms / C_KMS
+                use = (spec.wavelength >= center - half_width) & (spec.wavelength <= center + half_width)
+                values = snr[use]
+                values = values[np.isfinite(values)]
+                if values.size:
+                    line_scores.append(max(float(np.nanmax(values)), 0.0))
+                else:
+                    line_scores.append(0.0)
+        if visible >= 2:
+            scores = np.asarray(line_scores, dtype=float)
+            significant = int(np.sum(scores >= 3.0))
+            # Rewards multiple independent features, while avoiding a score driven
+            # entirely by one exceptional pixel.
+            score = float(np.sum(np.clip(scores - 1.5, 0, None)) / np.sqrt(visible)
+                          + 0.8 * significant)
+            rows.append({
+                "redshift": float(z),
+                "template_score": score,
+                "visible_template_features": int(visible),
+                "features_with_peak_snr_ge_3": significant,
+                "best_feature_snr": float(np.max(scores)) if scores.size else 0.0,
+            })
+    rows.sort(key=lambda row: row["template_score"], reverse=True)
+    # Collapse adjacent grid points into distinct candidate peaks.
+    collapsed = []
+    for row in rows:
+        if all(abs(row["redshift"] - old["redshift"]) > 0.02 for old in collapsed):
+            collapsed.append(row)
+        if len(collapsed) >= 10:
+            break
+    return collapsed
+
+
+def _gaussian_linear(x, intercept, slope, amplitude, sigma, center):
+    return intercept + slope * (x - center) + amplitude * np.exp(-0.5 * ((x - center) / sigma) ** 2)
+
+
+
+def fit_hbeta_oiii_complex(spec: Spectrum, z: float, dl_cm: float,
+                           resolving_power: float) -> list[dict]:
+    """Jointly fit H-beta and the [O III] doublet to avoid cross-contamination.
+
+    The [O III] 5007/4959 amplitude ratio is fixed to 2.98 and the doublet
+    shares one velocity width. H-beta has an independent, broader Gaussian.
+    """
+    rest = {"Hβ": 4861.33, "[O III] 4959": 4958.91, "[O III] 5007": 5006.84}
+    centers = {name: value * (1.0 + z) for name, value in rest.items()}
+    xlo, xhi = 4750.0 * (1.0 + z), 5080.0 * (1.0 + z)
+    use = ((spec.wavelength >= xlo) & (spec.wavelength <= xhi)
+           & _valid_with_uncertainty(spec))
+    if use.sum() < 15:
+        return []
+    x, y, e = spec.wavelength[use], spec.flux[use], spec.error[use]
+    order = np.argsort(x)
+    x, y, e = x[order], y[order], e[order]
+    dx = float(np.nanmedian(np.diff(x)))
+    c_hb, c_4959, c_5007 = centers["Hβ"], centers["[O III] 4959"], centers["[O III] 5007"]
+    sigma_inst = c_hb / resolving_power / 2.35482
+    sigma_min = max(sigma_inst * 0.8, dx * 0.35, 1e-4)
+    sigma_hb_max = c_hb * 0.02
+    sigma_oiii_max = c_5007 * 0.006
+    edge = max(3, int(0.12 * len(x)))
+    cont0 = float(np.nanmedian(np.r_[y[:edge], y[-edge:]]))
+    amp0 = max(float(np.nanmax(y) - cont0), float(np.nanmedian(e)))
+
+    def model(xx, intercept, slope, amp_hb, sig_hb, amp_4959, sig_oiii):
+        base = intercept + slope * (xx - c_hb)
+        hb = amp_hb * np.exp(-0.5 * ((xx - c_hb) / sig_hb) ** 2)
+        o3a = amp_4959 * np.exp(-0.5 * ((xx - c_4959) / sig_oiii) ** 2)
+        o3b = (2.98 * amp_4959) * np.exp(-0.5 * ((xx - c_5007) / sig_oiii) ** 2)
+        return base + hb + o3a + o3b
+
+    try:
+        start_variants = [
+            [cont0, 0.0, amp0 * 0.7, max(c_hb * 2500.0 / C_KMS / 2.35482, sigma_inst),
+             amp0 * 0.08, max(sigma_inst, dx)],
+            [cont0, 0.0, amp0 * 0.5, sigma_inst * 2.0, amp0 * 0.15, sigma_inst * 1.3],
+        ]
+        best = None
+        for p0 in start_variants:
+            try:
+                popt, pcov = curve_fit(
+                    model, x, y, sigma=e, absolute_sigma=True,
+                    p0=p0,
+                    bounds=([-np.inf, -np.inf, 0.0, sigma_min, 0.0, sigma_min],
+                            [np.inf, np.inf, np.inf, sigma_hb_max, np.inf, sigma_oiii_max]),
+                    maxfev=30_000,
+                )
+            except (RuntimeError, ValueError, FloatingPointError):
+                continue
+            chi2 = float(np.sum(((model(x, *popt) - y) / e) ** 2))
+            if best is None or chi2 < best[0]:
+                best = (chi2, popt, pcov)
+        if best is None:
+            return []
+        chi2_fit, popt, pcov = best
+        lin = np.polyfit(x - c_hb, y, 1)
+        chi2_lin = float(np.sum(((np.polyval(lin, x - c_hb) - y) / e) ** 2))
+        if not np.isfinite(chi2_fit) or chi2_fit >= chi2_lin:
+            return []
+    except (RuntimeError, ValueError, FloatingPointError):
+        return []
+    if not np.all(np.isfinite(popt)):
+        return []
+
+    intercept, slope, amp_hb, sig_hb, amp_4959, sig_oiii = [float(v) for v in popt]
+    cov_ok = pcov.shape == (6, 6) and np.all(np.isfinite(pcov))
+    sqrt2pi = math.sqrt(2.0 * math.pi)
+
+    def integrated_flux(amp, sigma, amp_index, sigma_index, scale=1.0):
+        line_flux = scale * amp * sigma * sqrt2pi
+        if not cov_ok:
+            return line_flux, np.nan
+        va = max(float(pcov[amp_index, amp_index]), 0.0)
+        vs = max(float(pcov[sigma_index, sigma_index]), 0.0)
+        cov_as = float(pcov[amp_index, sigma_index])
+        var = (scale * sqrt2pi * sigma) ** 2 * va
+        var += (scale * sqrt2pi * amp) ** 2 * vs
+        var += 2.0 * (scale * sqrt2pi) ** 2 * amp * sigma * cov_as
+        return line_flux, math.sqrt(max(var, 0.0))
+
+    outputs = []
+    for label, rest_wave, center, amp, sigma, amp_index, sigma_index, scale, note in [
+        ("Hβ", rest["Hβ"], c_hb, amp_hb, sig_hb, 2, 3, 1.0, "Joint Hβ+[O III] fit"),
+        ("[O III] 4959", rest["[O III] 4959"], c_4959, amp_4959, sig_oiii, 4, 5, 1.0,
+         "Joint fit; [O III] 5007/4959 amplitude ratio fixed at 2.98"),
+        ("[O III] 5007", rest["[O III] 5007"], c_5007, amp_4959, sig_oiii, 4, 5, 2.98,
+         "Joint fit; [O III] 5007/4959 amplitude ratio fixed at 2.98"),
+    ]:
+        line_flux, line_flux_err = integrated_flux(amp, sigma, amp_index, sigma_index, scale)
+        fwhm_obs = 2.35482 * sigma
+        fwhm_inst = center / resolving_power
+        fwhm_intrinsic = math.sqrt(max(fwhm_obs**2 - fwhm_inst**2, 0.0))
+        cont_at_line = intercept + slope * (center - c_hb)
+        ew_rest = line_flux / cont_at_line / (1.0 + z) if cont_at_line > 0 else np.nan
+        line_lum = 4.0 * math.pi * dl_cm**2 * line_flux
+        line_lum_err = 4.0 * math.pi * dl_cm**2 * line_flux_err if np.isfinite(line_flux_err) else np.nan
+        outputs.append({
+            "source": spec.label, "line": label, "rest_wavelength_A": rest_wave,
+            "observed_wavelength_A": center, "redshift": z,
+            "line_flux_erg_s_cm2": line_flux, "line_flux_error_erg_s_cm2": line_flux_err,
+            "line_luminosity_erg_s": line_lum, "line_luminosity_error_erg_s": line_lum_err,
+            "fwhm_observed_A": fwhm_obs, "fwhm_instrument_A": fwhm_inst,
+            "fwhm_intrinsic_km_s": C_KMS * fwhm_intrinsic / center,
+            "equivalent_width_rest_A": ew_rest, "continuum_flux_density": cont_at_line,
+            "peak_amplitude_snr_approx": amp / float(np.nanmedian(e)) if np.nanmedian(e) > 0 else np.nan,
+            "notes": note,
+        })
+    return outputs
+
+def fit_emission_lines(specs: list[Spectrum], z: float, dl_cm: float,
+                       resolving_power: float = 600.0,
+                       fit_window_kms: float = 11_000.0) -> list[dict]:
+    measurements: list[dict] = []
+    for spec in specs:
+        measurements.extend(fit_hbeta_oiii_complex(spec, z, dl_cm, resolving_power))
+        for label, rest_wave, note in LINE_LIST:
+            if label in {"Hβ", "[O III] 4959", "[O III] 5007"}:
+                continue
+            center = rest_wave * (1.0 + z)
+            half_width = center * fit_window_kms / C_KMS
+            in_window = np.abs(spec.wavelength - center) <= half_width
+            use = in_window & _valid_with_uncertainty(spec)
+            if use.sum() < 8:
+                continue
+
+            x = spec.wavelength[use]
+            y = spec.flux[use]
+            e = spec.error[use]
+            order = np.argsort(x)
+            x, y, e = x[order], y[order], e[order]
+
+            # Estimate local baseline from window edges.
+            edge = max(2, int(0.15 * len(x)))
+            edge_y = np.r_[y[:edge], y[-edge:]]
+            cont0 = float(np.nanmedian(edge_y))
+            amp0 = max(float(np.nanmax(y) - cont0), float(np.nanmedian(e)))
+            dx = float(np.nanmedian(np.diff(x))) if len(x) > 1 else center / resolving_power
+
+            # Use the supplied resolving power for the LSF correction. The product
+            # header has an LSF_SIG keyword, but its unit is not stated in the
+            # public product card, so do not silently assume it is Angstrom.
+            sigma_inst = center / resolving_power / 2.35482
+            sigma0 = max(center * 2500.0 / C_KMS / 2.35482, sigma_inst * 1.2, dx)
+            sigma_min = max(sigma_inst * 0.8, dx * 0.35, 1e-4)
+            sigma_max = center * 0.02
+            if sigma_min >= sigma_max:
+                continue
+
+            def model(xx, intercept, slope, amplitude, sigma):
+                return _gaussian_linear(xx, intercept, slope, amplitude, sigma, center)
+
+            best = None
+            for sigma_start in (min(sigma0, sigma_max * 0.8), min(sigma_inst * 2.0, sigma_max * 0.8)):
+                try:
+                    popt, pcov = curve_fit(
+                        model, x, y,
+                        p0=[cont0, 0.0, amp0, sigma_start],
+                        sigma=e,
+                        absolute_sigma=True,
+                        bounds=([-np.inf, -np.inf, 0.0, sigma_min],
+                                [np.inf, np.inf, np.inf, sigma_max]),
+                        maxfev=20_000,
+                    )
+                except (RuntimeError, ValueError, FloatingPointError):
+                    continue
+                chi2 = float(np.sum(((model(x, *popt) - y) / e) ** 2))
+                if best is None or chi2 < best[0]:
+                    best = (chi2, popt, pcov)
+            if best is None:
+                continue
+            chi2_fit, popt, pcov = best
+            lin = np.polyfit(x - center, y, 1)
+            chi2_lin = float(np.sum(((np.polyval(lin, x - center) - y) / e) ** 2))
+            if not np.isfinite(chi2_fit) or chi2_fit >= chi2_lin:
+                continue
+
+            intercept, slope, amplitude, sigma = [float(v) for v in popt]
+            if not np.all(np.isfinite(popt)) or amplitude <= 0 or sigma <= 0:
+                continue
+            cov_ok = pcov.shape == (4, 4) and np.all(np.isfinite(pcov))
+            amp_err = math.sqrt(max(float(pcov[2, 2]), 0.0)) if cov_ok else np.nan
+            sigma_err = math.sqrt(max(float(pcov[3, 3]), 0.0)) if cov_ok else np.nan
+
+            line_flux = amplitude * sigma * math.sqrt(2.0 * math.pi)
+            if cov_ok:
+                var_line = (math.sqrt(2.0 * math.pi) * sigma * amp_err) ** 2
+                var_line += (math.sqrt(2.0 * math.pi) * amplitude * sigma_err) ** 2
+                var_line += 2.0 * (2.0 * math.pi) * amplitude * sigma * float(pcov[2, 3])
+                line_flux_err = math.sqrt(max(var_line, 0.0))
+            else:
+                line_flux_err = np.nan
+
+            fwhm_obs = 2.35482 * sigma
+            fwhm_inst = 2.35482 * sigma_inst
+            fwhm_intrinsic = math.sqrt(max(fwhm_obs**2 - fwhm_inst**2, 0.0))
+            fwhm_kms = C_KMS * fwhm_intrinsic / center
+            cont_at_line = intercept
+            ew_rest = line_flux / cont_at_line / (1.0 + z) if cont_at_line > 0 else np.nan
+            line_lum = 4.0 * math.pi * dl_cm**2 * line_flux
+            line_lum_err = 4.0 * math.pi * dl_cm**2 * line_flux_err if np.isfinite(line_flux_err) else np.nan
+            snr_peak = amplitude / float(np.nanmedian(e)) if np.nanmedian(e) > 0 else np.nan
+
+            measurements.append({
+                "source": spec.label,
+                "line": label,
+                "rest_wavelength_A": rest_wave,
+                "observed_wavelength_A": center,
+                "redshift": z,
+                "line_flux_erg_s_cm2": line_flux,
+                "line_flux_error_erg_s_cm2": line_flux_err,
+                "line_luminosity_erg_s": line_lum,
+                "line_luminosity_error_erg_s": line_lum_err,
+                "fwhm_observed_A": fwhm_obs,
+                "fwhm_instrument_A": fwhm_inst,
+                "fwhm_intrinsic_km_s": fwhm_kms,
+                "equivalent_width_rest_A": ew_rest,
+                "continuum_flux_density": cont_at_line,
+                "peak_amplitude_snr_approx": snr_peak,
+                "notes": note,
+            })
+    return measurements
+
+
+# ---------------------------------------------------------------------------
+# Derived physical properties
+# ---------------------------------------------------------------------------
+
+# Single-epoch virial black-hole mass estimators. Each entry maps the line name
+# used in emission_line_measurements.csv to (intercept, FWHM power, luminosity
+# term kind, luminosity power).
+SMBH_SCALINGS = {
+    "Mg II": {
+        "reference": "Vestergaard & Osmer 2009 (apj 699, 800)",
+        "intercept": 6.86,
+        "fwhm_power": 2.0,
+        "lum_key": "lamlam3000",
+        "lum_power": 0.5,
+    },
+    "Hβ": {
+        "reference": "Vestergaard & Peterson 2006 (apj 641, 689)",
+        "intercept": 6.91,
+        "fwhm_power": 2.0,
+        "lum_key": "lamlam5100",
+        "lum_power": 0.5,
+    },
+    "Hα": {
+        "reference": "Greene & Ho 2005 (apj 630, 122)",
+        "intercept": 6.57,
+        "fwhm_power": 2.0,
+        "lum_key": "l_halpha",
+        "lum_power": 0.7,
+    },
+}
+
+# Bolometric corrections from Richards et al. 2006 / Shen et al. 2011.
+BOLOMETRIC_CORRECTIONS = {
+    "lamlam1350": 9.8,
+    "lamlam3000": 5.15,
+    "lamlam5100": 3.81,
+    "l_halpha": 130.0,
+}
+
+# Approximate SMC reddening curve, k(lambda) = E(lambda - V) / E(B - V),
+# interpolated between tabulated anchors (Gordon et al. 2003-style SMC curve:
+# steep far-UV rise, no 2175 A bump, R_V ~ 2.74). Qualitative use only.
+_SMC_ANCHORS = np.array([
+    [1000.0, 9.5], [1100.0, 8.6], [1250.0, 7.2], [1400.0, 6.1],
+    [1550.0, 5.4], [1700.0, 4.9], [1800.0, 4.6], [2000.0, 4.2],
+    [2175.0, 3.9], [2400.0, 3.5], [2700.0, 3.0], [3000.0, 2.5],
+    [3300.0, 2.0], [3650.0, 1.6], [4000.0, 1.25], [4400.0, 1.0],
+    [5000.0, 0.35], [5470.0, 0.0], [6000.0, -0.3], [7000.0, -0.6],
+    [8000.0, -0.8], [9000.0, -0.95], [11000.0, -1.2], [14000.0, -1.45],
+    [18000.0, -1.7], [22000.0, -1.9], [30000.0, -2.1], [50000.0, -2.3],
+    [100000.0, -2.4],
+])
+
+_INTEGRATION_CONST = -1.5  # assumed intrinsic f_lambda slope for E(B-V) estimate
+
+
+def _smc_k(wavelength_a: float | np.ndarray) -> float | np.ndarray:
+    return np.interp(wavelength_a, _SMC_ANCHORS[:, 0], _SMC_ANCHORS[:, 1])
+
+
+def _continuum_powerlaw(specs: list[Spectrum], z: float) -> dict:
+    """Fit f_lambda ∝ lambda^beta over line-free rest-frame windows."""
+    broad_mask_km_s = 12_000.0
+    narrow_mask_km_s = 4_000.0
+    all_x, all_y = [], []
+    for spec in specs:
+        use = spec.good & (spec.flux > 0)
+        lam_obs = spec.wavelength[use]
+        lam_rest = lam_obs / (1.0 + z)
+        keep = np.ones(lam_obs.size, dtype=bool)
+        for _, rest, kind in LINE_LIST:
+            km_s = narrow_mask_km_s if kind in {"forbidden", "NIR"} else broad_mask_km_s
+            center = rest * (1.0 + z)
+            half = center * km_s / C_KMS
+            keep &= ~((lam_obs >= center - half) & (lam_obs <= center + half))
+        if not keep.any():
+            continue
+        rest_sel = lam_rest[keep]
+        in_range = (rest_sel >= 1250.0) & (rest_sel <= 8500.0)
+        if not in_range.any():
+            continue
+        all_x.append(np.log10(lam_obs[keep][in_range]))
+        all_y.append(np.log10(spec.flux[use][keep][in_range]))
+    if not all_x:
+        return {"ok": False, "reason": "no usable line-free bins in rest 1250-8500 A"}
+    x = np.concatenate(all_x)
+    y = np.concatenate(all_y)
+    if x.size < 20:
+        return {"ok": False, "reason": f"only {x.size} line-free bins; continuum fit unreliable"}
+    for _ in range(2):
+        slope, intercept = np.polyfit(x, y, 1)
+        resid = y - (slope * x + intercept)
+        sigma = 1.4826 * np.median(np.abs(resid - np.median(resid)))
+        keep2 = np.abs(resid) < max(3.0 * sigma, 0.05)
+        if keep2.all() or keep2.sum() < 20:
+            break
+        x, y = x[keep2], y[keep2]
+    slope, intercept = np.polyfit(x, y, 1)
+    return {
+        "ok": True,
+        "beta_f_lambda": float(slope),
+        "alpha_f_nu": float(-slope - 2.0),
+        "log_a_f_lambda": float(intercept),
+        "n_bins": int(x.size),
+        "rest_range_a": [float(10 ** (np.min(x) - np.log10(1.0 + z))),
+                         float(10 ** (np.max(x) - np.log10(1.0 + z)))],
+    }
+
+
+def _lambda_l_lambda(cont: dict, z: float, dl_cm: float, lam0: float) -> tuple[float, bool]:
+    if not cont.get("ok"):
+        return float("nan"), True
+    lam_obs = lam0 * (1.0 + z)
+    log_f = cont["log_a_f_lambda"] + cont["beta_f_lambda"] * np.log10(lam_obs)
+    f_lambda = 10.0 ** log_f
+    l_lambda = 4.0 * math.pi * dl_cm ** 2 * f_lambda / (1.0 + z)
+    extrapolated = not (cont["rest_range_a"][0] * (1.0 + z) <= lam_obs <= cont["rest_range_a"][1] * (1.0 + z))
+    return float(lam0 * l_lambda), bool(extrapolated)
+
+
+def detect_absorption_troughs(spec: Spectrum, z: float,
+                              depth_threshold: float = 0.9,
+                              min_width_ai_km_s: float = 1000.0,
+                              min_width_bi_km_s: float = 2000.0,
+                              bi_start_v_km_s: float = -2000.0) -> list[dict]:
+    """Find contiguous blueshifted absorption troughs below a normalized depth.
+
+    Normalized flux = flux / smooth baseline. Returns one row per detected
+    trough per line, with a Weymann-style balnicity-like index (BI rules:
+    width >= 2000 km/s, trough starting more than 2000 km/s blueward of the
+    line center) and a looser AI-like index (any >= 1000 km/s deep run).
+    """
+    # Two-pass baseline: a percentile upper envelope first, then a median
+    # filter recomputed with emission-line points masked out, so strong
+    # emission lines do not inflate the continuum between lines.
+    filled = np.interp(spec.wavelength, spec.wavelength[spec.good],
+                       spec.flux[spec.good]) if spec.good.sum() > 1 else spec.flux.copy()
+    psize = min(len(filled), max(201, int(len(filled) * 0.18) | 1))
+    baseline0 = percentile_filter(filled, percentile=85, size=psize, mode="nearest")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        norm0 = np.where(baseline0 > 0, filled / baseline0, 1.0)
+    em_mask = spec.good & (norm0 > 1.05)
+    refilled = filled.copy()
+    if em_mask.sum() > 0 and em_mask.sum() < em_mask.size - 2:
+        refilled[em_mask] = np.interp(spec.wavelength[em_mask],
+                                      spec.wavelength[~em_mask], filled[~em_mask])
+    baseline = median_filter(refilled, size=psize, mode="nearest")
+    good = spec.good & np.isfinite(baseline) & (baseline > 0)
+    if good.sum() < 20:
+        return []
+    results = []
+    for name, rest, kind in LINE_LIST:
+        if kind in {"forbidden", "NIR"}:
+            continue
+        center = rest * (1.0 + z)
+        lo, hi = np.nanmin(spec.wavelength), np.nanmax(spec.wavelength)
+        if center < lo or center > hi:
+            continue
+        lam = spec.wavelength[good]
+        norm = spec.flux[good] / baseline[good]
+        v = C_KMS * np.log(lam / center)  # negative = blueshifted
+        in_trough_window = (v > -30_000.0) & (v < -100.0)
+        order = np.argsort(v)
+        v = v[order]
+        norm = norm[order]
+        in_trough_window = in_trough_window[order]
+        if in_trough_window.sum() < 5:
+            continue
+        deep = (norm < depth_threshold) & in_trough_window
+        idx = np.flatnonzero(deep)
+        if idx.size == 0:
+            continue
+        segments = np.split(idx, np.where(np.diff(idx) > 3)[0] + 1)
+        for seg in segments:
+            if seg.size < 3:
+                continue
+            v_seg = v[seg]
+            n_seg = norm[seg]
+            dv = np.abs(np.median(np.diff(v[seg[0]:seg[-1] + 1]))) if seg.size > 1 else 0.0
+            width = float(v_seg[-1] - v_seg[0]) if v_seg[-1] > v_seg[0] else float(seg.size * dv)
+            if width < min_width_ai_km_s:
+                continue
+            excess = np.clip(depth_threshold - n_seg, 0.0, None)
+            ai_index = float(np.trapezoid(excess, v_seg)) if seg.size > 1 else 0.0
+            bal_qualifies = width >= min_width_bi_km_s and v_seg[0] <= bi_start_v_km_s
+            bi_index = ai_index if bal_qualifies else 0.0
+            results.append({
+                "source": spec.label,
+                "line": name,
+                "rest_wavelength_A": rest,
+                "trough_obs_start_A": float(center * math.exp(v_seg[0] / C_KMS)),
+                "trough_obs_end_A": float(center * math.exp(v_seg[-1] / C_KMS)),
+                "trough_v_start_km_s": float(v_seg[0]),
+                "trough_v_end_km_s": float(v_seg[-1]),
+                "width_km_s": width,
+                "min_normalized_flux": float(np.min(n_seg)),
+                "mean_depth": float(np.mean(excess)),
+                "ai_like_index_km_s": ai_index,
+                "bi_like_index_km_s": bi_index,
+                "bal_candidate": bool(bal_qualifies),
+            })
+    # The same trough is found relative to several lines; keep the association
+    # whose line center is closest redward of the trough (smallest |v_end|).
+    deduped = []
+    for trough in sorted(results, key=lambda t: t["trough_obs_start_A"]):
+        overlap = None
+        for kept in deduped:
+            if (trough["source"] == kept["source"]
+                    and trough["trough_obs_start_A"] <= kept["trough_obs_end_A"]
+                    and trough["trough_obs_end_A"] >= kept["trough_obs_start_A"]):
+                overlap = kept
+                break
+        if overlap is None:
+            deduped.append(trough)
+        elif abs(trough["trough_v_end_km_s"]) < abs(overlap["trough_v_end_km_s"]):
+            deduped[deduped.index(overlap)] = trough
+    return deduped
+
+
+def _peak_velocity_offsets(peaks_by_spec: list[list[dict]], z: float) -> list[dict]:
+    offsets = []
+    for peaks in peaks_by_spec:
+        for peak in peaks:
+            lam_obs = peak["wavelength_obs_A"]
+            best_name, best_rest, best_v = None, None, None
+            for name, rest, _ in LINE_LIST:
+                center = rest * (1.0 + z)
+                v = C_KMS * math.log(lam_obs / center)
+                if abs(v) > 15_000.0:
+                    continue
+                if best_v is None or abs(v) < abs(best_v):
+                    best_name, best_rest, best_v = name, rest, v
+            if best_v is None:
+                continue
+            offsets.append({
+                "source": peak["source"],
+                "line": best_name,
+                "peak_wavelength_obs_A": lam_obs,
+                "velocity_offset_km_s": float(best_v),
+                "residual_snr": peak["residual_snr"],
+            })
+    return offsets
+
+
+def derive_physical_properties(specs: list[Spectrum], z: float,
+                               line_measurements: list[dict],
+                               peaks_by_spec: list[list[dict]],
+                               resolving_power: float = 600.0) -> tuple[list[dict], dict]:
+    """Derive black-hole mass, bolometric luminosity, Eddington ratio,
+    continuum slope, reddening estimate, BAL/absorption diagnostics, and
+    emission-peak velocity offsets."""
+    dl_cm = float(Planck18.luminosity_distance(z).to("cm").value)
+    cont = _continuum_powerlaw(specs, z)
+    lamlam = {}
+    for lam0 in (1350.0, 3000.0, 5100.0):
+        value, extrapolated = _lambda_l_lambda(cont, z, dl_cm, lam0)
+        lamlam[f"lamlam{int(lam0)}"] = value
+        lamlam[f"lamlam{int(lam0)}_extrapolated"] = extrapolated
+
+    # E(B-V): match observed slope to an SMC-reddened intrinsic slope -1.5.
+    ebv = float("nan")
+    if cont.get("ok"):
+        lam_obs_range = np.array(cont["rest_range_a"]) * (1.0 + z)
+        grid = np.linspace(0.0, 0.5, 101)
+        lam_grid = np.linspace(lam_obs_range[0], lam_obs_range[1], 200)
+        best_e, best_diff = 0.0, np.inf
+        for e_val in grid:
+            model = (lam_grid ** _INTEGRATION_CONST
+                     * 10.0 ** (-0.4 * e_val * _smc_k(lam_grid)))
+            slope_model = np.polyfit(np.log10(lam_grid), np.log10(model), 1)[0]
+            diff = abs(slope_model - cont["beta_f_lambda"])
+            if diff < best_diff:
+                best_diff, best_e = diff, e_val
+        ebv = float(best_e)
+
+    # Virial black-hole masses.
+    l_halpha = float("nan")
+    for row in line_measurements:
+        if row["line"] == "Hα" and np.isfinite(row.get("line_luminosity_erg_s", np.nan)):
+            l_halpha = row["line_luminosity_erg_s"]
+            break
+    m_bh = {}
+    for row in line_measurements:
+        name = row["line"]
+        if name not in SMBH_SCALINGS:
+            continue
+        fwhm = row.get("fwhm_intrinsic_km_s", np.nan)
+        if not np.isfinite(fwhm) or fwhm < 1000.0:
+            continue
+        scaling = SMBH_SCALINGS[name]
+        if scaling["lum_key"] == "l_halpha":
+            lum = l_halpha
+        else:
+            lum = lamlam[scaling["lum_key"]]
+        if not np.isfinite(lum) or lum <= 0:
+            continue
+        log_m = (scaling["intercept"]
+                 + scaling["fwhm_power"] * math.log10(fwhm / 1000.0)
+                 + scaling["lum_power"] * math.log10(lum / 1e44 if scaling["lum_key"] != "l_halpha" else lum / 1e42))
+        m_bh[name] = {
+            "log10_M_solar": log_m,
+            "fwhm_km_s": float(fwhm),
+            "reference": scaling["reference"],
+        }
+    preferred = ["Hβ", "Mg II", "Hα"]
+    adopted = None
+    for name in preferred:
+        if name in m_bh:
+            adopted = name
+            break
+    log_m_adopted = m_bh[adopted]["log10_M_solar"] if adopted else float("nan")
+    m_solar = 10.0 ** log_m_adopted if adopted else float("nan")
+
+    # Bolometric luminosity and Eddington ratio.
+    l_bol_candidates = {}
+    for key, corr in BOLOMETRIC_CORRECTIONS.items():
+        if key == "l_halpha":
+            base = l_halpha
+        else:
+            base = lamlam[key]
+        if np.isfinite(base) and base > 0:
+            l_bol_candidates[key] = corr * base
+    l_bol = float("nan")
+    l_bol_source = None
+    if m_solar == m_solar and np.isfinite(lamlam["lamlam5100"]) and "lamlam5100" in l_bol_candidates:
+        l_bol, l_bol_source = l_bol_candidates["lamlam5100"], "3.81 x lambdaLlambda(5100)"
+    elif "lamlam3000" in l_bol_candidates:
+        l_bol, l_bol_source = l_bol_candidates["lamlam3000"], "5.15 x lambdaLlambda(3000)"
+    elif "lamlam1350" in l_bol_candidates:
+        l_bol, l_bol_source = l_bol_candidates["lamlam1350"], "9.8 x lambdaLlambda(1350)"
+    elif "l_halpha" in l_bol_candidates:
+        l_bol, l_bol_source = l_bol_candidates["l_halpha"], "~130 x L(Halpha)"
+    l_edd = 1.26e38 * m_solar if m_solar == m_solar else float("nan")
+    edd_ratio = l_bol / l_edd if np.isfinite(l_bol) and np.isfinite(l_edd) and l_edd > 0 else float("nan")
+
+    # Absorption troughs and BAL candidacy.
+    troughs = []
+    for spec in specs:
+        try:
+            troughs.extend(detect_absorption_troughs(spec, z))
+        except Exception:
+            continue
+    bal_troughs = [t for t in troughs if t["bal_candidate"]]
+
+    # Emission-peak velocity offsets (outflow / blueshift indication). Peaks
+    # that fall inside a detected trough are recovery artifacts, not emission.
+    offsets = _peak_velocity_offsets(peaks_by_spec, z)
+
+    def _inside_trough(off, margin_km_s: float = 1500.0):
+        lam = off["peak_wavelength_obs_A"]
+        for t in troughs:
+            v = C_KMS * math.log(lam / (t["rest_wavelength_A"] * (1.0 + z)))
+            if (t["source"] == off["source"]
+                    and t["trough_v_start_km_s"] - margin_km_s <= v
+                    <= t["trough_v_end_km_s"] + margin_km_s):
+                return True
+        return False
+
+    offsets = [o for o in offsets if not _inside_trough(o)]
+    blueshifted = [o for o in offsets if o["velocity_offset_km_s"] < -700.0 and o["residual_snr"] >= 5.0]
+
+    flags = []
+    if adopted:
+        if edd_ratio < 0.1:
+            flags.append("sub-Eddington accretion (Edd ratio < 0.1)")
+        elif edd_ratio > 1.0:
+            flags.append("super-Eddington or overestimated luminosity (Edd ratio > 1)")
+    if bal_troughs:
+        widest = max(bal_troughs, key=lambda t: t["width_km_s"])
+        flags.append(f"BAL-like trough on {widest['line']}: width {widest['width_km_s']:.0f} km/s, "
+                     f"BI-like index {widest['bi_like_index_km_s']:.0f} km/s")
+    elif troughs:
+        narrow = max(troughs, key=lambda t: t["width_km_s"])
+        flags.append(f"narrow/associated absorption on {narrow['line']} (below BAL criteria)")
+    if blueshifted:
+        fastest = min(blueshifted, key=lambda o: o["velocity_offset_km_s"])
+        flags.append(f"blueshifted emission peak: {fastest['line']} at "
+                     f"{fastest['velocity_offset_km_s']:.0f} km/s (possible wind/outflow)")
+    if cont.get("ok"):
+        if cont["alpha_f_nu"] > -0.2:
+            flags.append("red continuum slope: possible dust reddening or host contamination")
+        elif cont["alpha_f_nu"] < -1.0:
+            flags.append("very blue continuum slope: unusually blue, check calibration")
+
+    rows = []
+
+    def add(quantity, value, unit, method, notes=""):
+        rows.append({
+            "quantity": quantity, "value": value, "unit": unit,
+            "method_or_reference": method, "notes": notes,
+        })
+
+    add("redshift", z, "", "user-supplied (--z)")
+    add("luminosity_distance", float(Planck18.luminosity_distance(z).to("Gpc").value), "Gpc", "Planck18")
+    add("lookback_time", float(Planck18.lookback_time(z).to("Gyr").value), "Gyr", "Planck18")
+    if cont.get("ok"):
+        add("continuum_slope_beta_f_lambda", cont["beta_f_lambda"], "",
+            "power-law fit to line-free bins", f"{cont['n_bins']} bins; f_lambda ∝ lambda^beta")
+        add("continuum_slope_alpha_f_nu", cont["alpha_f_nu"], "",
+            "alpha = -beta - 2", "composite quasar: beta_f_lambda ~ -1.56 (alpha_f_nu ~ -0.44)")
+    else:
+        add("continuum_slope", "", "", "", cont.get("reason", "fit failed"))
+    for key in ("lamlam1350", "lamlam3000", "lamlam5100"):
+        note = "extrapolated from power law" if lamlam.get(key + "_extrapolated") else ""
+        add(f"lambda_L_lambda_{key}", lamlam[key], "erg/s", "power-law continuum × 4 pi D_L^2", note)
+    add("E_B_V_estimate", ebv, "mag", "observed slope vs SMC-reddened intrinsic beta=-1.5",
+        "rough, assumes SMC curve; degenerate with host contamination")
+    for name, entry in m_bh.items():
+        add("log10_M_BH", entry["log10_M_solar"], "M_sun",
+            f"single-epoch virial, {entry['reference']}",
+            f"via {name}, FWHM={entry['fwhm_km_s']:.0f} km/s")
+    if adopted:
+        add("M_BH_adopted", m_solar, "M_sun", f"adopted estimator: {adopted}")
+        add("L_Edd", l_edd, "erg/s", "1.26e38 (M/M_sun) erg/s")
+    if l_bol_source:
+        add("L_bol", l_bol, "erg/s", l_bol_source)
+        add("Eddington_ratio", edd_ratio, "", "L_bol / L_Edd")
+    if bal_troughs:
+        widest = max(bal_troughs, key=lambda t: t["width_km_s"])
+        add("BAL_trough_width", widest["width_km_s"], "km/s", f"trough on {widest['line']}")
+        add("BI_like_index", widest["bi_like_index_km_s"], "km/s",
+            "Weymann-style: depth-weighted area with BI width/velocity rules")
+        add("min_normalized_flux_BAL", widest["min_normalized_flux"], "",
+            "flux / smooth continuum baseline")
+    elif troughs:
+        narrow = max(troughs, key=lambda t: t["width_km_s"])
+        add("absorption_trough_width", narrow["width_km_s"], "km/s",
+            f"trough on {narrow['line']} (not BAL by width/velocity rules)")
+    for offset in sorted(offsets, key=lambda o: -abs(o["velocity_offset_km_s"]))[:8]:
+        add("peak_velocity_offset", offset["velocity_offset_km_s"], "km/s",
+            f"candidate peak matched to {offset['line']}",
+            f"peak S/N={offset['residual_snr']:.1f}")
+    for flag in flags:
+        add("flag", flag, "", "derived classification", "")
+
+    context = {
+        "z": z,
+        "dl_cm": dl_cm,
+        "continuum": cont,
+        "lamlam": lamlam,
+        "ebv": ebv,
+        "troughs": troughs,
+        "bal_troughs": bal_troughs,
+        "peak_offsets": offsets,
+        "m_bh_by_estimator": m_bh,
+        "m_bh_adopted_estimator": adopted,
+        "log_m_bh": log_m_adopted,
+        "m_bh_solar": m_solar,
+        "l_bol": l_bol,
+        "l_bol_source": l_bol_source,
+        "l_edd": l_edd,
+        "edd_ratio": edd_ratio,
+        "flags": flags,
+    }
+    return rows, context
+
+
+def make_derived_diagnostics_plot(specs: list[Spectrum], context: dict,
+                                  output_dir: Path) -> None:
+    z = context["z"]
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8))
+    for spec in specs:
+        good = spec.good & (spec.flux > 0)
+        lam_rest = spec.wavelength[good] / (1.0 + z)
+        ax1.loglog(lam_rest, spec.flux[good], lw=0.8, alpha=0.7, label=spec.label)
+    cont = context.get("continuum", {})
+    if cont.get("ok"):
+        lam_grid = np.logspace(np.log10(1250.0), np.log10(8500.0), 400)
+        f_model = 10.0 ** (cont["log_a_f_lambda"]
+                           + cont["beta_f_lambda"] * np.log10(lam_grid * (1.0 + z)))
+        ax1.loglog(lam_grid, f_model, "k-", lw=1.4,
+                   label=f"fit: beta_fλ = {cont['beta_f_lambda']:.2f} "
+                         f"(alpha_fν = {cont['alpha_f_nu']:.2f})")
+    ax1.set_xlabel("Rest wavelength [Å]")
+    ax1.set_ylabel(r"$f_\lambda$ [erg s$^{-1}$ cm$^{-2}$ Å$^{-1}$]")
+    ax1.set_title(f"Continuum fit and normalized flux — z = {z:.4f}")
+    ax1.legend(fontsize=8)
+    ax1.grid(alpha=0.2, which="both")
+
+    from scipy.ndimage import median_filter as _mf
+    for name, rest in (("Mg II", 2798.0), ("Hβ", 4861.33), ("Hα", 6562.80)):
+        for spec in specs:
+            baseline, _, _ = _continuum_and_snr(spec)
+            good = spec.good & np.isfinite(baseline) & (baseline > 0)
+            center = rest * (1.0 + z)
+            lam = spec.wavelength[good]
+            v = C_KMS * np.log(lam / center)
+            use = (v > -30_000.0) & (v < 10_000.0)
+            if use.sum() < 10:
+                continue
+            norm = spec.flux[good][use] / baseline[good][use]
+            vv = v[use]
+            order = np.argsort(vv)
+            norm_s = _mf(norm[order], size=5, mode="nearest")
+            ax2.plot(vv[order], norm_s, lw=0.9, alpha=0.8, label=f"{name} ({spec.grism})")
+    ax2.axhline(1.0, color="0.3", lw=0.7)
+    ax2.axhline(0.9, color="0.6", lw=0.7, ls="--", label="0.9 depth threshold")
+    ax2.axvspan(-30_000, -2_000, color="0.85", alpha=0.4, zorder=0)
+    ax2.text(-16_000, 1.35, "BAL velocity window", fontsize=8, color="0.35")
+    ax2.set_xlabel("Velocity relative to line center [km/s]")
+    ax2.set_ylabel("Normalized flux")
+    ax2.set_ylim(0.0, 1.6)
+    ax2.set_xlim(-30_000, 10_000)
+    ax2.legend(fontsize=7, ncol=3)
+    ax2.grid(alpha=0.2)
+    fig.tight_layout()
+    fig.savefig(output_dir / "05_derived_diagnostics.png", dpi=180)
+    plt.close(fig)
+
+
+def print_derived_summary(context: dict) -> None:
+    print("\nDerived physical properties")
+    print("-" * 72)
+    z = context["z"]
+    print(f"Redshift z = {z:.4f}   "
+          f"lookback = {Planck18.lookback_time(z).to('Gyr').value:.2f} Gyr   "
+          f"D_L = {Planck18.luminosity_distance(z).to_value('Gpc'):.3f} Gpc")
+    cont = context.get("continuum", {})
+    if cont.get("ok"):
+        print(f"Continuum: beta_fλ = {cont['beta_f_lambda']:.2f} "
+              f"(alpha_fν = {cont['alpha_f_nu']:.2f}); composite quasar is "
+              f"beta_fλ ~ -1.56")
+    else:
+        print(f"Continuum fit unavailable: {cont.get('reason', '')}")
+    ebv = context.get("ebv", float("nan"))
+    if np.isfinite(ebv):
+        print(f"Rough E(B-V) vs SMC curve: {ebv:.3f} mag (degenerate with host light)")
+    for name, entry in context.get("m_bh_by_estimator", {}).items():
+        print(f"log10 M_BH ({name}) = {entry['log10_M_solar']:.3f}  "
+              f"[{entry['reference']}; FWHM {entry['fwhm_km_s']:.0f} km/s]")
+    if context.get("m_bh_adopted_estimator"):
+        m_solar = context["m_bh_solar"]
+        print(f"Adopted M_BH = {m_solar:.3e} M_sun ({context['m_bh_adopted_estimator']})")
+    if np.isfinite(context.get("l_bol", float("nan"))):
+        print(f"L_bol ~ {context['l_bol']:.3e} erg/s ({context['l_bol_source']})")
+        print(f"L_Edd = {context['l_edd']:.3e} erg/s; Edd ratio = {context['edd_ratio']:.3f}")
+    if context.get("bal_troughs"):
+        widest = max(context["bal_troughs"], key=lambda t: t["width_km_s"])
+        print(f"BAL-like trough on {widest['line']}: {widest['trough_v_start_km_s']:.0f} "
+              f"to {widest['trough_v_end_km_s']:.0f} km/s, depth to "
+              f"{widest['min_normalized_flux']:.2f}, BI-like index {widest['bi_like_index_km_s']:.0f} km/s")
+    elif context.get("troughs"):
+        narrow = max(context["troughs"], key=lambda t: t["width_km_s"])
+        print(f"Absorption trough on {narrow['line']}: width {narrow['width_km_s']:.0f} km/s "
+              f"(below BAL criteria)")
+    if context.get("flags"):
+        print("Flags:")
+        for flag in context["flags"]:
+            print(f"  - {flag}")
+
+
+# ---------------------------------------------------------------------------
+# Physically-motivated artistic renderer
+# ---------------------------------------------------------------------------
+
+# CIE 1931 2-deg color matching functions, 380-780 nm in 10 nm steps.
+CIE_WL = np.arange(380.0, 781.0, 10.0)
+CIE_1931_2DEG = np.array([
+    [0.0014, 0.0000, 0.0065], [0.0042, 0.0001, 0.0201], [0.0143, 0.0004, 0.0679],
+    [0.0435, 0.0012, 0.2074], [0.1344, 0.0040, 0.6456], [0.2839, 0.0116, 1.3856],
+    [0.3483, 0.0230, 1.7471], [0.3362, 0.0380, 1.7721], [0.2908, 0.0600, 1.6692],
+    [0.1954, 0.0910, 1.2876], [0.0956, 0.1390, 0.8130], [0.0320, 0.2080, 0.4652],
+    [0.0049, 0.3230, 0.2720], [0.0093, 0.5030, 0.1582], [0.0633, 0.7100, 0.0782],
+    [0.1655, 0.8620, 0.0422], [0.2904, 0.9540, 0.0203], [0.4334, 0.9950, 0.0087],
+    [0.5945, 0.9950, 0.0039], [0.7621, 0.9520, 0.0021], [0.9163, 0.8700, 0.0017],
+    [1.0263, 0.7570, 0.0011], [1.0622, 0.6310, 0.0008], [1.0026, 0.5030, 0.0003],
+    [0.8544, 0.3810, 0.0002], [0.6424, 0.2650, 0.0000], [0.4479, 0.1750, 0.0000],
+    [0.2835, 0.1070, 0.0000], [0.1649, 0.0610, 0.0000], [0.0874, 0.0320, 0.0000],
+    [0.0468, 0.0170, 0.0000], [0.0227, 0.0082, 0.0000], [0.0114, 0.0041, 0.0000],
+    [0.0058, 0.0021, 0.0000], [0.0029, 0.0010, 0.0000], [0.0014, 0.0005, 0.0000],
+    [0.0007, 0.0002, 0.0000], [0.0003, 0.0001, 0.0000], [0.0002, 0.0001, 0.0000],
+    [0.0001, 0.0000, 0.0000], [0.0000, 0.0000, 0.0000],
+])
+
+_SRGB_M = np.array([
+    [3.2406, -1.5372, -0.4986],
+    [-0.9689, 1.8758, 0.0415],
+    [0.0557, -0.2040, 1.0570],
+])
+
+_H_PLANCK = 6.62607015e-34
+_C_LIGHT = 2.99792458e10  # cm/s (cgs used throughout the renderer)
+_K_BOLTZ = 1.380649e-23
+_SIGMA_SB = 5.670374419e-5
+_G_CGS = 6.67430e-8
+_M_SUN = 1.98892e33
+
+
+def _planck_b_lambda(wl_m: np.ndarray, temp: np.ndarray) -> np.ndarray:
+    c_si = 2.99792458e8  # Planck's law here is SI: wavelengths in meters
+    wl = wl_m[np.newaxis, :]
+    t = temp[:, np.newaxis]
+    a = 2.0 * _H_PLANCK * c_si ** 2
+    b = _H_PLANCK * c_si / (wl * _K_BOLTZ * t)
+    with np.errstate(over="ignore"):
+        return a / (wl ** 5 * np.expm1(b))
+
+
+def _xyz_from_spectrum(b_lambda: np.ndarray) -> np.ndarray:
+    dlam_m = 10e-9
+    xyz = np.empty((b_lambda.shape[0], 3))
+    for i in range(3):
+        xyz[:, i] = np.trapezoid(b_lambda * CIE_1931_2DEG[:, i][np.newaxis, :],
+                                 dx=dlam_m, axis=1)
+    return xyz
+
+
+def _xyz_to_srgb_linear(xyz: np.ndarray) -> np.ndarray:
+    return np.clip(xyz @ _SRGB_M.T, 0.0, None)
+
+
+_BB_LUT_CACHE: dict | None = None
+
+
+def _blackbody_lut(n_temps: int = 512) -> dict:
+    """Hue (normalized linear sRGB) and relative luminance for blackbodies."""
+    global _BB_LUT_CACHE
+    if _BB_LUT_CACHE is not None:
+        return _BB_LUT_CACHE
+    temps = np.logspace(np.log10(700.0), np.log10(60000.0), n_temps)
+    b_lambda = _planck_b_lambda(CIE_WL * 1e-9, temps)
+    rgb = _xyz_to_srgb_linear(_xyz_from_spectrum(b_lambda))
+    max_c = np.max(rgb, axis=1, keepdims=True)
+    max_c[max_c <= 0] = 1.0
+    hue = rgb / max_c
+    lum = _xyz_from_spectrum(b_lambda)[:, 1]
+    _BB_LUT_CACHE = {"temps": temps, "hue": hue, "lum": lum}
+    return _BB_LUT_CACHE
+
+
+def _temp_to_rgb(temp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    lut = _blackbody_lut()
+    idx = np.searchsorted(lut["temps"], np.clip(temp, lut["temps"][0], lut["temps"][-1]))
+    idx = np.clip(idx, 0, len(lut["temps"]) - 1)
+    return lut["hue"][idx], lut["lum"][idx]
+
+
+def _apply_smc_reddening(rgb_linear: np.ndarray, ebv: float) -> np.ndarray:
+    if not np.isfinite(ebv) or ebv <= 0:
+        return rgb_linear
+    lam_channels = np.array([460.0, 540.0, 620.0]) * 10.0  # Angstrom
+    attenuation = 10.0 ** (-0.4 * ebv * _smc_k(lam_channels))
+    return rgb_linear * attenuation[np.newaxis, :]
+
+
+def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
+                        inclination_deg: float = 65.0, px: int = 1000,
+                        efficiency: float = 0.1, seed: int = 7) -> None:
+    """Render a physically-motivated image of the quasar system.
+
+    Uses the derived black-hole mass, bolometric luminosity, Eddington ratio,
+    reddening estimate, and BAL status to build: a Shakura-Sunyaev thin disk
+    with realistic T(r) and blackbody colors rendered through CIE 1931 color
+    matching functions into sRGB, Doppler beaming on the approaching side,
+    reverberation-sized BLR clouds, an ionization-graded NLR, a dusty torus,
+    an optional BAL wind cone, and host-galaxy glow — all reddened with the
+    estimated SMC curve, log-stretched for display.
+    """
+    rng = np.random.default_rng(seed)
+    z = context["z"]
+    m_solar = context.get("m_bh_solar", float("nan"))
+    l_bol = context.get("l_bol", float("nan"))
+    assumed = []
+    if not (np.isfinite(m_solar) and m_solar > 0):
+        m_solar, assumed = 1e9, assumed + ["M_BH assumed 1e9 M_sun"]
+    if not (np.isfinite(l_bol) and l_bol > 0):
+        l_bol, assumed = 1e46, assumed + ["L_bol assumed 1e46 erg/s"]
+    m = m_solar * _M_SUN
+    r_s = 2.0 * _G_CGS * m / _C_LIGHT ** 2
+    mdot = l_bol / (efficiency * _C_LIGHT ** 2)
+    r_isco = 3.0 * r_s
+    r_shadow = 2.6 * r_s
+
+    def shakura_sunyaev_t(r_cm):
+        return (3.0 * _G_CGS * m * mdot / (8.0 * math.pi * _SIGMA_SB * r_cm ** 3)) ** 0.25
+
+    t_isco = shakura_sunyaev_t(r_isco)
+
+    # Reverberation-mapped BLR radius (Bentz et al. 2009), torus from
+    # Barvainis-type scaling, NLR beyond.
+    lam5100 = context.get("lamlam", {}).get("lamlam5100", float("nan"))
+    if np.isfinite(lam5100) and lam5100 > 0:
+        r_blr_cm = 33.6 * 86400.0 * _C_LIGHT * (lam5100 / 1e44) ** 0.533
+    else:
+        r_blr_cm = 3.0e3 * r_s
+    r_blr_cm = max(r_blr_cm, 8.0 * r_s)
+    l_bol_45 = l_bol / 1e45
+    r_torus_in = max(1.3 * 3.0857e18 * math.sqrt(max(l_bol_45, 1e-3)), 6.0 * r_blr_cm)
+    r_torus_out = 4.0 * r_torus_in
+    r_nlr_out = 6.0 * r_torus_out
+    scene_max = 4.0 * r_torus_in  # outer torus/NLR intentionally crops at frame edge
+
+    incl = math.radians(inclination_deg)
+    cos_i = math.cos(incl)
+
+    def screen(u_cm: float) -> float:
+        sign = -1.0 if u_cm < 0 else 1.0
+        return sign * (abs(u_cm) / scene_max) ** 0.35 * s_max
+
+    # Screen mapping: log-ish (power 0.45) radial compression.
+    y_img, x_img = np.mgrid[0:px, 0:px].astype(np.float64)
+    dx = x_img - (px - 1) / 2.0
+    dy = y_img - (px - 1) / 2.0
+    s_max = 0.47 * px
+    s_radius = np.sqrt(dx ** 2 + (dy / max(cos_i, 0.25)) ** 2)
+    frac = np.clip(s_radius / s_max, 0.0, 1.0)
+    rho = scene_max * frac ** (1.0 / 0.35)
+    azim = np.arctan2(dx, dy)  # 0 = screen up = near side
+
+    canvas = np.zeros((px, px, 3))
+
+    # --- Accretion disk ---
+    # Physical T(r) sets the blackbody hue; brightness is T^4 Doppler-beamed,
+    # then log-compressed into a fixed 0-1 display band so the radial color
+    # gradient (white-hot inner disk -> orange outer disk) stays visible.
+    disk_mask = (rho >= r_isco) & (rho <= min(3000.0 * r_s, r_torus_in * 0.9))
+    temperature = np.full((px, px), np.nan)
+    temperature[disk_mask] = shakura_sunyaev_t(rho[disk_mask])
+    hue, _ = _temp_to_rgb(np.where(np.isfinite(temperature), temperature, 700.0))
+    beta_orbit = np.zeros((px, px))
+    beta_orbit[disk_mask] = np.sqrt(np.clip(r_s / (2.0 * rho[disk_mask]), 0.0, 0.7))
+    doppler = (1.0 + beta_orbit * np.sin(azim) * math.sin(incl)) ** 3
+    t_ratio4 = np.zeros((px, px))
+    t_ratio4[disk_mask] = (temperature[disk_mask] / t_isco) ** 4
+    brightness = np.zeros((px, px))
+    # Log-compress T^4, then apply beaming on top so the approaching/receding
+    # asymmetry survives the compression.
+    _log_scale = math.log10(1.0 + 4e10)
+    brightness[disk_mask] = (np.log10(1.0 + 4e10 * t_ratio4[disk_mask]) / _log_scale
+                             * doppler[disk_mask])
+    for c in range(3):
+        canvas[:, :, c] += hue[:, :, c] * brightness
+
+    # Black hole shadow with a thin bright photon-ring hint.
+    shadow = rho < r_shadow
+    canvas[shadow] = 0.0
+    ring = (rho >= r_shadow) & (rho < 1.18 * r_shadow)
+    for c in range(3):
+        canvas[:, :, c] += ring * (0.5 * doppler * (c / 3.0 + 0.7))
+
+    # --- Broad-line region clouds ---
+    n_blr = 2600
+    u = rng.random(n_blr) ** 0.6
+    r_blr = r_blr_cm * (0.25 + 0.95 * u)
+    theta_blr = rng.random(n_blr) * 2.0 * math.pi
+    thick = 0.25
+    x_blr = r_blr * np.cos(theta_blr)
+    y_blr = r_blr * np.sin(theta_blr) * cos_i + r_blr * thick * rng.standard_normal(n_blr)
+    t_blr = 30000.0 - 24000.0 * u
+    hue_blr, _ = _temp_to_rgb(t_blr)
+    for j in range(n_blr):
+        cloud_px = max(1.0, 0.012 * px * (0.3 + u[j]))
+        px_c = int((px - 1) / 2 + screen(x_blr[j]))
+        py_c = int((px - 1) / 2 - screen(y_blr[j]))
+        if not (1 <= px_c < px - 1 and 1 <= py_c < px - 1):
+            continue
+        w = int(max(1, cloud_px))
+        yy, xx = np.mgrid[max(0, py_c - w):min(px, py_c + w + 1),
+                          max(0, px_c - w):min(px, px_c + w + 1)]
+        g = np.exp(-(((xx - px_c) ** 2 + (yy - py_c) ** 2) / max((0.5 * w) ** 2, 1.0)))
+        amp = 0.09 * (0.35 + 0.65 * u[j]) * (1.0 + 0.3 * math.cos(theta_blr[j]))
+        for c in range(3):
+            canvas[yy, xx, c] += amp * hue_blr[j, c] * g
+
+    # --- Narrow-line region: sparse ionization-graded cloudlets ---
+    n_nlr = 900
+    r_nlr = r_torus_in * (0.8 + 2.5 * rng.random(n_nlr) ** 1.2)
+    theta_nlr = rng.random(n_nlr) * 2.0 * math.pi
+    for j in range(n_nlr):
+        teal = np.array([0.25, 1.0, 0.62])
+        pink = np.array([1.0, 0.45, 0.5])
+        color = teal if rng.random() < 0.75 else pink
+        rr = (r_nlr[j] / scene_max) ** 0.45 * s_max
+        sx = rr * math.cos(theta_nlr[j])
+        sy = rr * math.sin(theta_nlr[j]) * (0.55 + 0.45 * cos_i)
+        px_c = int((px - 1) / 2 + sx)
+        py_c = int((px - 1) / 2 - sy)
+        w = int(max(1, 0.010 * px * (0.4 + rng.random())))
+        if not (w < px_c < px - w and w < py_c < px - w):
+            continue
+        yy, xx = np.mgrid[py_c - w:py_c + w + 1, px_c - w:px_c + w + 1]
+        g = np.exp(-(((xx - px_c) ** 2 + (yy - py_c) ** 2) / max((0.45 * w) ** 2, 1.0)))
+        amp = 0.02 * (0.4 + rng.random())
+        for c in range(3):
+            canvas[yy, xx, c] += amp * color[c] * g
+
+    # --- Dusty torus (warm brown, temperature ~ 300-1000 K re-radiation) ---
+    torus_color = np.array([0.38, 0.16, 0.05])
+    torus_mask = (rho >= r_torus_in) & (rho <= r_torus_out)
+    torus_frac = ((rho - r_torus_in) / max(r_torus_out - r_torus_in, 1e-9))
+    torus_amp = torus_mask * 0.10 * np.exp(-((torus_frac - 0.35) / 0.4) ** 2)
+    torus_amp *= (0.5 + 0.5 * np.abs(np.sin(azim)))  # brighter along major axis
+    for c in range(3):
+        canvas[:, :, c] += torus_amp * torus_color[c]
+
+    # --- BAL wind cone (blueshifted, near side) ---
+    bal_troughs = context.get("bal_troughs", [])
+    if bal_troughs:
+        widest = max(bal_troughs, key=lambda t: t["width_km_s"])
+        n_streaks = 260
+        cone_half = math.radians(32.0)
+        base_r = r_isco * 1.5
+        for _ in range(n_streaks):
+            ang = (rng.random() * 2.0 - 1.0) * cone_half + math.pi / 2.0
+            depth = 0.15 + 0.85 * rng.random()
+            r_end = base_r + depth * (r_blr_cm * 1.2 - base_r)
+            r_pts = np.linspace(base_r, r_end, 24)
+            spread = (r_pts - base_r) * math.tan(cone_half * rng.random() * 0.8 + 0.05)
+            lateral = rng.standard_normal(24) * spread * 0.25
+            x_pts = r_pts * math.cos(ang) + lateral
+            y_pts = r_pts * math.sin(ang)
+            speed = widest["width_km_s"] / 30000.0
+            blue = np.array([0.45, 0.62, 1.0]) * (0.5 + 0.5 * speed)
+            amp = 0.020 * depth
+            for k in range(1, len(r_pts)):
+                px_c = int((px - 1) / 2 + screen(x_pts[k]))
+                py_c = int((px - 1) / 2 - screen(y_pts[k]))
+                if not (1 <= px_c < px - 1 and 1 <= py_c < px - 1):
+                    continue
+                w = 2
+                canvas[py_c - w:py_c + w + 1, px_c - w:px_c + w + 1, :] += \
+                    amp * blue * 0.25
+
+    # --- Host galaxy glow ---
+    pa = rng.random() * math.pi
+    cosp, sinp = math.cos(pa), math.sin(pa)
+    dxr = dx * cosp + dy * sinp
+    dyr = -dx * sinp + dy * cosp
+    host_q = 0.55 + 0.3 * cos_i
+    host = np.exp(-((dxr / (0.9 * s_max)) ** 2 + (dyr / (host_q * 0.9 * s_max)) ** 2))
+    host_color = np.array([1.0, 0.85, 0.62])
+    for c in range(3):
+        canvas[:, :, c] += 0.035 * host_color[c] * host
+
+    # --- Reddening, display stretch, sRGB encode ---
+    canvas = _apply_smc_reddening(canvas, context.get("ebv", float("nan")))
+    stretched = np.clip(canvas, 0.0, 1.0) ** (1.0 / 2.2)
+
+    # --- Figure with caption ---
+    fig = plt.figure(figsize=(10, 11.6), facecolor="#0b0d12")
+    ax = fig.add_axes([0.02, 0.24, 0.96, 0.73])
+    ax.imshow(stretched, origin="lower", interpolation="bilinear")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_color("#333a46")
+
+    def fmt(x, sig=3):
+        if not np.isfinite(x):
+            return "n/a"
+        return f"{x:.{sig}g}"
+
+    caption_lines = [
+        f"OBJ_ID: {obj_id if obj_id is not None else 'unknown'}    z = {z:.4f}    "
+        f"lookback {Planck18.lookback_time(z).to_value('Gyr'):.2f} Gyr    "
+        f"i = {inclination_deg:.0f} deg",
+        f"M_BH = {fmt(m_solar)} M_sun   L_bol = {fmt(l_bol)} erg/s   "
+        f"Edd ratio = {fmt(context.get('edd_ratio', float('nan')))}   "
+        f"E(B-V) ~ {fmt(context.get('ebv', float('nan')), 2)} (SMC)",
+        f"Disk: T(r) = [3GM.Mdot/(8 pi sigma r^3)]^(1/4), T(ISCO) ~ "
+        f"{fmt(t_isco / 1e3, 3)}e3 K (peaks in EUV; optical light is outer disk)",
+        f"BLR radius ~ {fmt(r_blr_cm / 1.496e13 / 86400.0, 3)} light-days (Bentz 2009)   "
+        f"torus ~ {fmt(r_torus_in / 3.0857e18, 2)} pc   "
+        f"efficiency eta = {efficiency}",
+        ("BAL wind: width %.0f km/s" % max(t["width_km_s"] for t in bal_troughs))
+        if bal_troughs else "no BAL-like trough detected",
+        "Hues: blackbody colors via CIE 1931 2-deg CMFs -> sRGB; ionization-graded "
+        "BLR/NLR; SMC reddening applied. Log-stretched artistic rendition, "
+        "not to scale.",
+    ]
+    if assumed:
+        caption_lines.insert(0, "assumed: " + "; ".join(assumed))
+    fig.text(0.5, 0.205, "\n".join(caption_lines), ha="center", va="top",
+             fontsize=8.2, color="#c9d2e0", family="monospace")
+    fig.text(0.5, 0.025, "Euclid NISP quasar workbench — physically-motivated rendering",
+             ha="center", fontsize=8, color="#6b7688", style="italic")
+    fig.savefig(output_path, dpi=150, facecolor=fig.get_facecolor())
+    plt.close(fig)
+
+
+def _write_csv(path: Path, rows: list[dict]) -> None:
+    if not rows:
+        return
+    keys = list(dict.fromkeys(key for row in rows for key in row.keys()))
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=keys)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _annotate_lines(ax, z: float, xmin: float, xmax: float, fontsize: int = 8):
+    placed = []
+    for label, rest, _ in LINE_LIST:
+        obs = rest * (1.0 + z)
+        if xmin <= obs <= xmax:
+            ax.axvline(obs / 1e4, color="0.35", lw=0.7, ls="--", alpha=0.6)
+            placed.append((obs / 1e4, label))
+    # Stagger labels vertically to keep close features legible.
+    for i, (x, label) in enumerate(placed):
+        ax.text(x, 0.96 - 0.055 * (i % 5), label, rotation=90,
+                transform=ax.get_xaxis_transform(), va="top", ha="right", fontsize=fontsize)
+
+
+def make_plots(specs: list[Spectrum], output_dir: Path, z: float | None,
+               peaks_by_spec: list[list[dict]]) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Observed-frame spectrum with uncertainties and optional line markers.
+    fig, ax = plt.subplots(figsize=(12, 6))
+    for spec, candidate_peaks in zip(specs, peaks_by_spec):
+        good = spec.good
+        x = spec.wavelength / 1e4
+        scale = 1e-16
+        y = spec.flux / scale
+        e = spec.error / scale
+        ax.plot(x[good], y[good], lw=1.0, label=spec.label)
+        err_good = good & np.isfinite(e) & (e > 0)
+        if err_good.any():
+            ax.fill_between(x[err_good], y[err_good] - e[err_good], y[err_good] + e[err_good],
+                            alpha=0.16, linewidth=0)
+        bad = ~good
+        if bad.any():
+            ax.scatter(x[bad], y[bad], marker="x", s=12, alpha=0.35, label="flagged / low quality")
+        if candidate_peaks:
+            px = np.asarray([p["wavelength_obs_um"] for p in candidate_peaks])
+            py = np.asarray([p["flux_density"] / scale for p in candidate_peaks])
+            ax.scatter(px, py, marker="o", facecolors="none", edgecolors="black", s=42,
+                       linewidths=0.8, label="candidate emission peaks")
+    if z is not None:
+        xall = np.concatenate([s.wavelength for s in specs]) / 1e4
+        _annotate_lines(ax, z, float(np.nanmin(xall)), float(np.nanmax(xall)))
+    ax.set_xlabel("Observed wavelength [µm]")
+    ax.set_ylabel(r"$f_\lambda$ [$10^{-16}$ erg s$^{-1}$ cm$^{-2}$ Å$^{-1}$]")
+    title = "Euclid NISP quasar spectrum"
+    if specs[0].obj_id is not None:
+        title += f" — OBJ_ID {specs[0].obj_id}"
+    if z is not None:
+        title += f" — z = {z:.5f}"
+    ax.set_title(title)
+    ax.grid(alpha=0.2)
+    ax.legend(loc="best", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(output_dir / "01_observed_spectrum.png", dpi=180)
+    plt.close(fig)
+
+    # 2. S/N and quality diagnostics.
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 7), sharex=True,
+                                   gridspec_kw={"height_ratios": [2, 1]})
+    for spec in specs:
+        baseline, residual, snr = _continuum_and_snr(spec)
+        ax1.plot(spec.wavelength / 1e4, snr, lw=0.9, label=spec.label)
+        ax2.plot(spec.wavelength / 1e4, spec.quality, lw=0.9, label=spec.grism)
+    ax1.axhline(0, color="0.3", lw=0.7)
+    ax1.axhline(3, color="0.4", lw=0.7, ls="--")
+    ax1.set_ylabel("Continuum-subtracted S/N")
+    ax1.legend(fontsize=8)
+    ax2.axhline(0.5, color="0.4", lw=0.7, ls="--", label="default quality cut")
+    ax2.set_xlabel("Observed wavelength [µm]")
+    ax2.set_ylabel("QUALITY")
+    ax2.set_ylim(-0.05, 1.05)
+    ax2.legend(fontsize=8)
+    for ax in (ax1, ax2):
+        ax.grid(alpha=0.2)
+    fig.tight_layout()
+    fig.savefig(output_dir / "02_snr_quality.png", dpi=180)
+    plt.close(fig)
+
+    if z is not None:
+        z_cosmo = float(z)
+        dl_cm = float(Planck18.luminosity_distance(z_cosmo).to("cm").value)
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
+        for spec in specs:
+            good = spec.good & (spec.flux > 0)
+            lam_rest = spec.wavelength[good] / (1.0 + z_cosmo)
+            l_lambda = 4.0 * math.pi * dl_cm**2 * (1.0 + z_cosmo) * spec.flux[good]
+            lam_l_lam = lam_rest * l_lambda
+            positive1 = l_lambda > 0
+            positive2 = lam_l_lam > 0
+            ax1.plot(lam_rest[positive1] / 1e4, np.log10(l_lambda[positive1]),
+                     lw=1.0, label=spec.label)
+            ax2.plot(lam_rest[positive2] / 1e4, np.log10(lam_l_lam[positive2]),
+                     lw=1.0, label=spec.label)
+        ax1.set_ylabel(r"$\log_{10} L_\lambda$ [erg s$^{-1}$ Å$^{-1}$]")
+        ax2.set_ylabel(r"$\log_{10}(\lambda L_\lambda)$ [erg s$^{-1}$]")
+        ax2.set_xlabel("Rest-frame wavelength [µm]")
+        ax1.legend(fontsize=8)
+        ax2.legend(fontsize=8)
+        for ax in (ax1, ax2):
+            ax.grid(alpha=0.2)
+        fig.suptitle(f"Rest-frame spectral luminosity — z = {z_cosmo:.5f} (Planck18)")
+        fig.tight_layout()
+        fig.savefig(output_dir / "03_rest_frame_luminosity.png", dpi=180)
+        plt.close(fig)
+
+        # A dedicated lambda-Llambda figure is often the easiest luminosity view.
+        fig, ax = plt.subplots(figsize=(12, 5.5))
+        for spec in specs:
+            good = spec.good & (spec.flux > 0)
+            lam_rest = spec.wavelength[good] / (1.0 + z_cosmo)
+            l_lambda = 4.0 * math.pi * dl_cm**2 * (1.0 + z_cosmo) * spec.flux[good]
+            lam_l_lam = lam_rest * l_lambda
+            ok = lam_l_lam > 0
+            ax.plot(lam_rest[ok] / 1e4, np.log10(lam_l_lam[ok]), lw=1.1, label=spec.label)
+        ax.set_xlabel("Rest-frame wavelength [µm]")
+        ax.set_ylabel(r"$\log_{10}(\lambda L_\lambda)$ [erg s$^{-1}$]")
+        ax.set_title("Quasar spectral luminosity")
+        ax.grid(alpha=0.2)
+        ax.legend(fontsize=8)
+        fig.tight_layout()
+        fig.savefig(output_dir / "04_lambda_Llambda.png", dpi=180)
+        plt.close(fig)
+
+
+def write_spectral_table(specs: list[Spectrum], output_dir: Path, z: float | None) -> None:
+    rows = []
+    for spec in specs:
+        dl_cm = float(Planck18.luminosity_distance(z).to("cm").value) if z is not None else None
+        for i in range(len(spec.wavelength)):
+            f = float(spec.flux[i])
+            row = {
+                "source": spec.label,
+                "wavelength_obs_A": float(spec.wavelength[i]),
+                "flux_density_erg_s_cm2_A": f,
+                "error_erg_s_cm2_A": float(spec.error[i]) if np.isfinite(spec.error[i]) else "",
+                "variance": float(spec.variance[i]) if np.isfinite(spec.variance[i]) else "",
+                "mask": int(spec.mask[i]),
+                "quality": float(spec.quality[i]),
+                "ndith": int(spec.ndith[i]) if spec.ndith is not None and np.isfinite(spec.ndith[i]) else "",
+                "good_default_cut": bool(spec.good[i]),
+                "snr": float(f / spec.error[i]) if np.isfinite(spec.error[i]) and spec.error[i] > 0 else "",
+            }
+            if z is not None:
+                lam_rest = spec.wavelength[i] / (1.0 + z)
+                l_lambda = 4.0 * math.pi * dl_cm**2 * (1.0 + z) * f
+                row.update({
+                    "wavelength_rest_A": float(lam_rest),
+                    "L_lambda_erg_s_A": float(l_lambda),
+                    "lambda_L_lambda_erg_s": float(lam_rest * l_lambda),
+                })
+            rows.append(row)
+    _write_csv(output_dir / "spectrum_bins.csv", rows)
+
+
+def print_summary(specs: list[Spectrum], z: float | None, output_dir: Path) -> None:
+    print("\nNISP spectrum summary")
+    print("-" * 72)
+    for spec in specs:
+        good = spec.good
+        print(f"File:       {spec.source_file}")
+        print(f"Extension:  {spec.extname}")
+        print(f"Grism:      {spec.grism}")
+        print(f"Object ID:  {spec.obj_id}")
+        if spec.ra is not None and spec.dec is not None:
+            print(f"Position:   RA={spec.ra:.7f} deg, Dec={spec.dec:.7f} deg")
+        print(f"Coverage:   {np.nanmin(spec.wavelength):.1f}–{np.nanmax(spec.wavelength):.1f} Å")
+        print(f"Good bins:  {int(good.sum())}/{len(good)} (quality ≥ {spec.quality_min:g}; rejected mask bits={spec.reject_mask_bits})")
+        print(f"Dithers:    {spec.n_dithers if spec.n_dithers is not None else 'not recorded'}")
+        print(f"Contaminants listed across dithers: {len(spec.contaminants)}")
+        if spec.contaminants:
+            preview = ", ".join(str(v) for v in spec.contaminants[:12])
+            if len(spec.contaminants) > 12:
+                preview += ", …"
+            print(f"  contaminant OBJ_IDs: {preview}")
+        print()
+    if z is not None:
+        dl = Planck18.luminosity_distance(z)
+        print(f"Adopted redshift: z = {z:.6f}")
+        print(f"Planck18 luminosity distance: {dl.to_value('Gpc'):.4f} Gpc")
+    print(f"Output directory: {output_dir.resolve()}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Plot and measure individual Euclid/NISP quasar spectra."
+    )
+    parser.add_argument("fits_files", nargs="+", help="One or more DpdSirCombinedSpectra FITS files")
+    parser.add_argument("--obj-id", type=int, default=None,
+                        help="Euclid MER OBJ_ID to extract from each FITS file")
+    parser.add_argument("--hdu", default=None,
+                        help="Specific HDU name or zero-based index (for simple one-spectrum FITS files)")
+    parser.add_argument("--z", type=float, default=None,
+                        help="Adopted spectroscopic redshift; enables rest-frame/luminosity products")
+    parser.add_argument("--auto-z", action="store_true",
+                        help="Run a rough emission-line template redshift scan and save candidate z values")
+    parser.add_argument("--z-min", type=float, default=0.0)
+    parser.add_argument("--z-max", type=float, default=5.0)
+    parser.add_argument("--z-step", type=float, default=0.002)
+    parser.add_argument("--peak-snr", type=float, default=3.0,
+                        help="Minimum continuum-subtracted S/N for candidate peak listing")
+    parser.add_argument("--flux-scale", type=float, default=1e-16,
+                        help="Scale applied to SIGNAL and sqrt(VAR); native Euclid default is 1e-16")
+    parser.add_argument("--quality-min", type=float, default=0.5,
+                        help="Minimum QUALITY value retained in default analysis (0–1; default 0.5)")
+    parser.add_argument("--reject-mask-bits", type=int, default=DEFAULT_REJECT_MASK,
+                        help="Bitwise mask of flags rejected by default (Euclid default 5 rejects NOT_USE and EXT_PRB)")
+    parser.add_argument("--resolving-power", type=float, default=600.0,
+                        help="Fallback R used for instrumental line-width correction if LSF_SIG is absent")
+    parser.add_argument("--art", action="store_true",
+                        help="Render a physically-motivated artistic image of the quasar "
+                             "(requires --z; uses derived mass/luminosity/BAL/reddening)")
+    parser.add_argument("--inclination", type=float, default=65.0,
+                        help="Viewing inclination in degrees for --art (0 = face-on disk)")
+    parser.add_argument("--render-px", type=int, default=1000,
+                        help="Image width/height in pixels for --art")
+    parser.add_argument("--efficiency", type=float, default=0.1,
+                        help="Radiative efficiency eta for the accretion-rate estimate (0-1)")
+    parser.add_argument("--out", default="nisp_quasar_output", help="Output directory")
+    args = parser.parse_args(argv)
+
+    if args.z is not None and args.z < 0:
+        parser.error("--z must be non-negative")
+    if args.flux_scale <= 0:
+        parser.error("--flux-scale must be positive")
+    if not 0.0 <= args.quality_min <= 1.0:
+        parser.error("--quality-min must lie between 0 and 1")
+    if args.reject_mask_bits < 0:
+        parser.error("--reject-mask-bits must be non-negative")
+    if args.art and args.z is None:
+        parser.error("--art requires --z so the scene can be built from derived properties")
+    if not 0.0 < args.efficiency <= 1.0:
+        parser.error("--efficiency must lie between 0 (exclusive) and 1")
+    if args.render_px < 64 or args.render_px > 4000:
+        parser.error("--render-px must be between 64 and 4000")
+    if not 0.0 <= args.inclination <= 90.0:
+        parser.error("--inclination must lie between 0 and 90 degrees")
+
+    output_dir = Path(args.out)
+    specs = []
+    for filename in args.fits_files:
+        try:
+            specs.append(read_euclid_spectrum(
+                filename, args.obj_id, args.hdu, args.flux_scale,
+                quality_min=args.quality_min, reject_mask_bits=args.reject_mask_bits
+            ))
+        except Exception as exc:
+            print(f"ERROR reading {filename}: {exc}", file=sys.stderr)
+            return 2
+
+    if len(specs) > 1:
+        ids = {s.obj_id for s in specs if s.obj_id is not None}
+        if len(ids) > 1:
+            parser.error(f"Input files resolved to different OBJ_IDs: {sorted(ids)}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    peaks_by_spec = []
+    all_peaks = []
+    for spec in specs:
+        try:
+            peaks = detect_candidate_peaks(spec, threshold=args.peak_snr)
+        except ValueError as exc:
+            print(f"WARNING: peak detection skipped for {spec.label}: {exc}")
+            peaks = []
+        peaks_by_spec.append(peaks)
+        all_peaks.extend(peaks)
+    _write_csv(output_dir / "candidate_peaks.csv", all_peaks)
+
+    print_summary(specs, args.z, output_dir)
+    if all_peaks:
+        print(f"Candidate positive peaks (continuum-subtracted S/N ≥ {args.peak_snr:g}):")
+        for peak in sorted(all_peaks, key=lambda row: row["residual_snr"], reverse=True)[:20]:
+            print(f"  {peak['source']}: {peak['wavelength_obs_um']:.5f} µm  "
+                  f"residual S/N={peak['residual_snr']:.2f}")
+    else:
+        print("No candidate peaks passed the selected threshold.")
+
+    if args.auto_z:
+        try:
+            z_rows = scan_redshift(specs, args.z_min, args.z_max, args.z_step)
+            _write_csv(output_dir / "redshift_candidates.csv", z_rows)
+            print("\nRough emission-line redshift candidates (inspect manually):")
+            for row in z_rows[:8]:
+                print(f"  z={row['redshift']:.4f}  score={row['template_score']:.2f}  "
+                      f"matched features={row['features_with_peak_snr_ge_3']}/"
+                      f"{row['visible_template_features']}")
+            if not z_rows:
+                print("  No useful multi-feature redshift candidates found in this scan.")
+        except Exception as exc:
+            print(f"WARNING: redshift scan failed: {exc}", file=sys.stderr)
+
+    if args.z is not None:
+        dl_cm = float(Planck18.luminosity_distance(args.z).to("cm").value)
+        lines = fit_emission_lines(specs, args.z, dl_cm, resolving_power=args.resolving_power)
+        _write_csv(output_dir / "emission_line_measurements.csv", lines)
+        if lines:
+            print("\nEmission-line fit results:")
+            for row in lines:
+                fwhm = row["fwhm_intrinsic_km_s"]
+                lum = row["line_luminosity_erg_s"]
+                log_lum = math.log10(lum) if lum > 0 else float("nan")
+                print(f"  {row['source']} | {row['line']:<18s} "
+                      f"FWHM={fwhm:8.0f} km/s  log10(Lline)={log_lum:.3f}")
+        else:
+            print("\nNo expected line had enough valid bins for a fit at the supplied redshift.")
+
+        try:
+            derived_rows, context = derive_physical_properties(
+                specs, args.z, lines, peaks_by_spec,
+                resolving_power=args.resolving_power
+            )
+            _write_csv(output_dir / "quasar_derived_properties.csv", derived_rows)
+            print_derived_summary(context)
+            make_derived_diagnostics_plot(specs, context, output_dir)
+        except Exception as exc:
+            print(f"WARNING: derived-property stage failed: {exc}", file=sys.stderr)
+            context = None
+
+        if args.art:
+            if context is None:
+                print("ERROR: --art skipped because derived properties failed.", file=sys.stderr)
+                return 4
+            art_path = output_dir / "quasar_artistic_render.png"
+            render_quasar_scene(context, art_path, specs[0].obj_id,
+                                inclination_deg=args.inclination, px=args.render_px,
+                                efficiency=args.efficiency)
+            print(f"\nArtistic rendition written to {art_path}")
+
+    try:
+        make_plots(specs, output_dir, args.z, peaks_by_spec)
+        write_spectral_table(specs, output_dir, args.z)
+    except Exception as exc:
+        print(f"ERROR generating plots/tables: {exc}", file=sys.stderr)
+        return 3
+
+    print("\nCreated:")
+    print("  01_observed_spectrum.png")
+    print("  02_snr_quality.png")
+    if args.z is not None:
+        print("  03_rest_frame_luminosity.png")
+        print("  04_lambda_Llambda.png")
+        print("  emission_line_measurements.csv")
+        print("  05_derived_diagnostics.png")
+        print("  quasar_derived_properties.csv")
+    if args.art:
+        print("  quasar_artistic_render.png")
+    print("  candidate_peaks.csv")
+    if args.auto_z:
+        print("  redshift_candidates.csv")
+    print("  spectrum_bins.csv")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

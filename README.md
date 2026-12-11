@@ -1,0 +1,119 @@
+# Euclid/NISP Quasar Workbench
+
+A small command-line Python tool for exploring **individual Euclid NISP spectra**. It reads the native `DpdSirCombinedSpectra` FITS product, selects an object by its Euclid `OBJ_ID`, and generates observed-frame, rest-frame, line, and quality diagnostics.
+
+## Install
+
+Use Python 3.10+ and install the dependencies:
+
+```bash
+python -m pip install -r requirements_nisp.txt
+```
+
+## Run
+
+Analyse an object in one native Euclid combined-spectra file:
+
+```bash
+python nisp_quasar_workbench.py EUC_SIR_W-COMBSPEC_...fits.gz \
+    --obj-id 123456789
+```
+
+Add a spectroscopic redshift to create rest-frame luminosity plots and fit expected emission features:
+
+```bash
+python nisp_quasar_workbench.py EUC_SIR_W-COMBSPEC_...fits.gz \
+    --obj-id 123456789 --z 2.31
+```
+
+Analyse blue- and red-grism products for the same object together:
+
+```bash
+python nisp_quasar_workbench.py blue_grism.fits.gz red_grism.fits.gz \
+    --obj-id 123456789 --z 2.31 --out qso_123456789
+```
+
+Without a known redshift, request a rough emission-line pattern scan:
+
+```bash
+python nisp_quasar_workbench.py spectrum.fits.gz \
+    --obj-id 123456789 --auto-z
+```
+
+The redshift scan writes candidate values to `redshift_candidates.csv`; it does **not** silently adopt one of them for luminosity calculations. Review the observed spectrum and confirm a redshift before using `--z`.
+
+For an ordinary single-spectrum FITS table rather than the native Euclid multi-object product, select a table HDU by name or zero-based index:
+
+```bash
+python nisp_quasar_workbench.py spectrum.fits --hdu 1 --z 1.24
+```
+
+## What it produces
+
+- `01_observed_spectrum.png` — observed-frame flux density, uncertainties, quality-flagged bins, candidate peaks, and expected line positions when `--z` is supplied.
+- `02_snr_quality.png` — continuum-subtracted per-bin S/N and the pipeline `QUALITY` values.
+- `03_rest_frame_luminosity.png` — rest-frame spectral luminosity and \(\lambda L_\lambda\).
+- `04_lambda_Llambda.png` — a dedicated \(\log_{10}(\lambda L_\lambda)\) view.
+- `candidate_peaks.csv` — positive peaks in the continuum-subtracted spectrum.
+- `emission_line_measurements.csv` — Gaussian line fits, line fluxes, approximate intrinsic FWHM, rest-frame equivalent widths, and line luminosities (only when `--z` is supplied).
+- `redshift_candidates.csv` — rough line-pattern scan candidates (only with `--auto-z`).
+- `spectrum_bins.csv` — the flux, uncertainty, variance, mask, quality, and dither count per wavelength bin; also rest wavelength and luminosity columns when `--z` is supplied.
+
+## Derived physical properties (with `--z`)
+
+When a redshift is adopted, the workbench additionally derives the quantities a single NISP spectrum can support, written to `quasar_derived_properties.csv` and summarised in the terminal, with a two-panel diagnostic plot `05_derived_diagnostics.png` (continuum fit; normalized flux vs. velocity for Mg II, Hβ, Hα):
+
+- **Continuum slope** — power-law fit \(f_\lambda \propto \lambda^\beta\) over line-free rest-frame bins (1250–8500 Å) with emission lines masked and outliers sigma-clipped; reported as \(\beta_{f_\lambda}\) and \(\alpha_{f_\nu}=-\beta-2\) (composite quasar: \(\beta\approx-1.56\)).
+- **\(\lambda L_\lambda\) at 1350 / 3000 / 5100 Å** — from the fitted continuum, flagged when extrapolated beyond the observed NISP range.
+- **Rough \(E(B-V)\)** — the observed slope matched against an SMC-reddened intrinsic \(\beta=-1.5\) (Gordon et al. 2003-style curve: steep far-UV rise, no 2175 Å bump). Degenerate with host-galaxy contamination; treat as qualitative.
+- **Single-epoch black-hole mass** — Vestergaard & Peterson 2006 (Hβ), Vestergaard & Osmer 2009 (Mg II), Greene & Ho 2005 (Hα), using the fitted intrinsic FWHM; the highest-quality available estimator is adopted.
+- **Bolometric luminosity and Eddington ratio** — corrections 3.81×\(\lambda L_\lambda(5100)\), 5.15×\(\lambda L_\lambda(3000)\), 9.8×\(\lambda L_\lambda(1350)\) (Richards et al. 2006 / Shen et al. 2011), ~130×\(L(\mathrm{H\alpha})\); \(L_{\rm Edd}=1.26\times10^{38}(M/M_\odot)\) erg/s.
+- **BAL / absorption troughs** — contiguous blueshifted runs below 0.9 of the local continuum, with a Weymann-style balnicity-like index (width ≥ 2000 km/s starting ≥ 2000 km/s blueward of the line) and a looser AI-like index; troughs found relative to several lines are de-duplicated to the nearest redward line.
+- **Emission-peak velocity offsets** — candidate peaks matched to lines and converted to velocity offsets; peaks inside (or just outside) a detected trough are discarded as recovery artifacts. Large blueshifts are flagged as possible outflow signatures.
+- **Classification flags** — sub-/super-Eddington accretion, BAL candidacy, red or very blue continuum, blueshifted emission.
+
+## Artistic rendition (`--art`)
+
+```bash
+python nisp_quasar_workbench.py spectrum.fits.gz --obj-id 123456789 --z 2.31 --art \
+    --inclination 65 --render-px 1000 --efficiency 0.1
+```
+
+Renders `quasar_artistic_render.png`: a physically-motivated view of the quasar system built from the derived properties.
+
+- **Accretion disk** — Shakura–Sunyaev temperature profile \(T(r)=[3GM\dot M/(8\pi\sigma r^3)]^{1/4}\) with \(\dot M=L_{\rm bol}/(\eta c^2)\); colors are true blackbody colors computed through the CIE 1931 2-deg color-matching functions into linear sRGB. The inner disk of a supermassive quasar peaks in the EUV, so it correctly renders blue-white while the optical light comes from cooler outer radii (orange → deep red).
+- **Relativistic beaming** — orbital speed \(\beta=\sqrt{r_s/2r}\), Doppler factor \((1+\beta\sin i)^3\) applied to the log-compressed brightness, producing the classic one-sided asymmetry.
+- **Black-hole shadow and photon ring hint** at \(r<2.6\,r_s\).
+- **BLR clouds** — sized by the reverberation scaling of Bentz et al. 2009, ionization-graded from blue-white (high ionization, inner) to yellow-white (outer).
+- **NLR cloudlets** in [O III]-teal and Hα-pink beyond the torus.
+- **Dusty torus** — inner radius from a Barvainis-type \(1.3 (L_{\rm bol}/10^{45})^{1/2}\) pc scaling, warm brown.
+- **BAL wind cone** — translucent blueshifted streaks drawn only when a BAL-like trough is detected, with the cone speed scaled to the measured trough width.
+- **Host-galaxy glow**, and the estimated **SMC reddening** applied per color channel (460/540/620 nm) before display.
+
+The caption panel reports the derived \(M_{\rm BH}\), \(L_{\rm bol}\), Eddington ratio, \(E(B-V)\), \(T(\rm ISCO)\), BLR radius, torus radius, and BAL status. The image is log-stretched and **not to scale** — it is an informed visualization, not a simulation.
+
+## Fitting robustness
+
+Line fits use a σ floor at 0.8× the instrumental width (preventing unphysical super-resolved solutions), two starting guesses with the best χ² kept, and a guard that rejects any fit not beating a straight-line model. Narrow [O III]-type lines unresolved at R≈600 therefore report intrinsic FWHM ≈ 0 rather than noise-driven widths.
+
+## Analysis assumptions
+
+The native Euclid product stores `WAVELENGTH` in Å, `SIGNAL` in units of \(10^{-16}\,\mathrm{erg\,s^{-1}\,cm^{-2}\,\mathring A^{-1}}\), and `VAR` in the corresponding squared units. The script applies the \(10^{-16}\) flux scale and \(10^{-32}\) variance scale.
+
+By default, bins with `QUALITY < 0.5` or either of mask bits `NOT_USE` (1) and `EXT_PRB` (4) are excluded from fitting and peak detection. Change these with `--quality-min` and `--reject-mask-bits`. The plotted data still show flagged bins as crosses.
+
+For an adopted redshift, the spectral luminosity is calculated using the Planck18 cosmology:
+
+\[
+L_{\lambda}(\lambda_{\rm rest}) = 4\pi D_L^2(1+z)f_{\lambda}(\lambda_{\rm obs}),
+\qquad
+\lambda_{\rm rest}=\frac{\lambda_{\rm obs}}{1+z}.
+\]
+
+The code reports **monochromatic/in-band spectral luminosity**, not bolometric luminosity. Integrated line luminosities use \(L_{\rm line}=4\pi D_L^2F_{\rm line}\). No internal-extinction, lensing-magnification, host-galaxy, or bolometric correction is applied.
+
+The line list includes Mg II, Hγ, Hβ, [O III] λλ4959,5007, Hα, [S III] λ9069, Paδ, the blended He I + Paγ complex, and Paβ. Hβ and [O III] are jointly fitted; the [O III] 5007/4959 amplitude ratio is fixed to 2.98 and the doublet shares a width. The He I + Paγ feature is treated as a blend. Other features use a single Gaussian plus a local linear continuum. These are exploratory fits, so inspect the fit assumptions and the spectrum before interpreting widths or fluxes physically.
+
+The fallback instrumental resolving power is `R=600`; override it with `--resolving-power` for a different choice. The actual NISP resolving power varies with wavelength, grism, and source properties.
+
+The automatic redshift scan is a simple line-pattern score, not a full spectroscopic-redshift posterior or a Euclid `SPE` replacement. In particular, it does not reproduce the Q1 quasar candidate selection using Gaia/WISE information, nor does it use the Q1 template/Gaia-redshift checks for relatively featureless spectra. It is intended to suggest regions worth inspecting.
