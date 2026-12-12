@@ -466,6 +466,8 @@ def scan_redshift(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.0,
 # (f_nu ~ nu^-0.44) plus the broad/narrow emission lines typical of
 # optically selected quasars. Amplitudes are in units of the local continuum.
 _QSO_EMISSION_LINES = (
+    ("O VI", 1033.7, 0.40, 3200.0),
+    ("Ly-beta", 1025.7, 0.15, 3000.0),
     ("Ly-alpha", 1215.67, 2.00, 3000.0),
     ("N V", 1240.5, 0.60, 3000.0),
     ("Fe II uv", 1300.0, 0.25, 5000.0),
@@ -474,7 +476,7 @@ _QSO_EMISSION_LINES = (
     ("He II 1640", 1640.4, 0.20, 2400.0),
     ("C III]", 1908.73, 0.90, 2400.0),
     ("Fe II 2400", 2400.0, 0.45, 5500.0),
-    ("Mg II", 2798.75, 1.40, 2600.0),
+    ("Mg II", 2798.75, 1.40, 3200.0),
     ("Fe II 2900", 2900.0, 0.30, 6000.0),
     ("[Ne V]", 3425.9, 0.12, 600.0),
     ("[O II]", 3727.1, 0.20, 500.0),
@@ -507,18 +509,46 @@ _STAR_TEMPLATES = (
 _TEMPLATE_CACHE: dict = {}
 
 
+def _qso_local_continuum(rest: float | np.ndarray) -> float | np.ndarray:
+    """Quasar continuum in f_lambda: optical slope f_nu ~ nu^-0.44 above
+    1200 A rest, flattening far-UV below (Telfer et al. 2002 HST composite,
+    f_nu ~ nu^-1.57), stitched continuously at 1200 A."""
+    cont = (np.asarray(rest, dtype=float) / 1450.0) ** -1.56
+    uv = np.asarray(rest, dtype=float) < 1200.0
+    cont_uv = (1200.0 / 1450.0) ** -1.56 * (np.asarray(rest, dtype=float) / 1200.0) ** -0.43
+    return np.where(uv, cont_uv, cont)
+
+
 def _qso_rest_template() -> tuple[np.ndarray, np.ndarray]:
     if "qso" in _TEMPLATE_CACHE:
         return _TEMPLATE_CACHE["qso"]
-    wl = np.geomspace(950.0, 18000.0, 2400)
-    flux = (wl / 1450.0) ** -1.56
+    wl = np.geomspace(800.0, 18000.0, 2600)
+    flux = np.asarray(_qso_local_continuum(wl), dtype=float)
     for _, rest, amp, fwhm in _QSO_EMISSION_LINES:
-        cont = (rest / 1450.0) ** -1.56
+        cont = float(_qso_local_continuum(rest))
         sigma_a = rest * fwhm / C_KMS / 2.35482
         flux = flux + amp * cont * np.exp(-0.5 * ((wl - rest) / sigma_a) ** 2)
     flux = flux / np.median(flux)
     _TEMPLATE_CACHE["qso"] = (wl, flux)
     return _TEMPLATE_CACHE["qso"]
+
+
+def _igm_transmission(rest_wl: np.ndarray, z: float) -> np.ndarray:
+    """Simplified Madau (1995)-style intergalactic attenuation, normalized so
+    that the flux just below Lyman-alpha is ~0.9 at z=2.5, ~0.45 at z=5.5 and
+    ~0.1 at z=7.5, with near-complete absorption below the Lyman limit at
+    z >~ 5. Only rest-frame wavelengths below 1215.67 A are affected."""
+    t = np.ones_like(rest_wl, dtype=float)
+    below = rest_wl < 1215.67
+    if not np.any(below):
+        return t
+    lam = rest_wl[below]
+    tau0 = 0.2 * ((1.0 + z) / 4.5) ** 3.5
+    tau = tau0 * (1215.67 / lam) ** 2
+    limit = lam < 911.75
+    tau[limit] = tau[limit] + 2.5 * ((1.0 + z) / 5.0) ** 2
+    t[below] = np.exp(-tau)
+    return t
 
 
 def _star_templates() -> list[tuple[str, np.ndarray, np.ndarray]]:
@@ -674,10 +704,10 @@ def _z_confidence_window(curve: np.ndarray, z_values: np.ndarray,
     return float(z_values[lo]), float(z_values[hi])
 
 
-def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.0,
+def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 9.0,
                     dz: float = 0.005, templates: dict | None = None,
                     chi2_red_limit: float = 100.0,
-                    delta_chi2_threshold: float = 10.0) -> tuple[list[dict], dict]:
+                    delta_chi2_threshold: float = 5.0) -> tuple[list[dict], dict]:
     """Classify a spectrum (quasar vs star) and fit a redshift by matching the
     full continuum+line shape against templates. Returns (rows, summary)."""
     if templates is None:
@@ -712,6 +742,7 @@ def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.
                     ok = False
                     break
                 t = np.interp(rest[inrange], twl, tfl)
+                t = t * _igm_transmission(rest[inrange], z)
                 c2, _, _ = _weighted_scale_template_fit(t, fl[inrange], sig[inrange])
                 total += c2
                 used += n_in
@@ -782,6 +813,27 @@ def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.
     if q is not None and q["template"] in curves:
         curve_z = z_values
         curve = curves[q["template"]]
+
+    match_warnings: list[str] = []
+    if q is not None and q["redshift"] > 5.0:
+        match_warnings.append(
+            f"best-fit z={q['redshift']:.4f} is above 5: the template validation "
+            "never covered z>5, so treat this solution as unvalidated")
+    if curve is not None and q is not None:
+        for i in range(1, curve.size - 1):
+            if not (np.isfinite(curve[i]) and curve[i] <= curve[i - 1]
+                    and curve[i] <= curve[i + 1]):
+                continue
+            zi = float(z_values[i])
+            if abs(zi - q["redshift"]) <= 0.02:
+                continue
+            if curve[i] <= q["chi2_reduced"] + delta_chi2_threshold \
+                    and (zi > 5.0) != (q["redshift"] > 5.0):
+                match_warnings.append(
+                    f"alternative solution at z={zi:.4f} ({'above' if zi > 5.0 else 'below'} 5) "
+                    f"is close to the best fit (chi2_red={curve[i]:.2f} vs "
+                    f"{q['chi2_reduced']:.2f}); inspect before trusting either redshift")
+
     summary = {
         "classification": classification,
         "delta_chi2_reduced": delta,
@@ -789,6 +841,7 @@ def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.
         "best_star": s,
         "chi2_curve_z": curve_z,
         "chi2_curve": curve,
+        "warnings": match_warnings,
         "n_bins": n_good_total,
         "n_spectra": len(prepared),
     }
@@ -811,13 +864,17 @@ def print_template_match_summary(summary: dict) -> None:
         print("  best star   : none usable")
     if np.isfinite(summary["delta_chi2_reduced"]):
         print(f"  delta chi2_red (star - quasar) = {summary['delta_chi2_reduced']:.2f} "
-              f"(>= +10 favours QUASAR, <= -10 favours STAR)")
+              f"(>= +5 favours QUASAR, <= -5 favours STAR)")
     print(f"  classification: {summary['classification']}  "
           f"({summary['n_bins']} good bins in {summary['n_spectra']} spectrum(s))")
+    for warning in summary.get("warnings", ()):
+        print(f"  WARNING: {warning}")
 
 
 def make_template_match_plot(specs: list[Spectrum], summary: dict, output_path: Path,
-                             z_min: float, z_max: float) -> None:
+                             z_min: float, z_max: float, templates: dict | None = None) -> None:
+    if templates is None:
+        templates = embedded_templates()
     q, s = summary["best_quasar"], summary["best_star"]
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8))
 
@@ -840,7 +897,6 @@ def make_template_match_plot(specs: list[Spectrum], summary: dict, output_path: 
         ax1.text(0.5, 0.5, "no quasar-template chi2 curve", ha="center", va="center",
                  transform=ax1.transAxes)
 
-    templates = embedded_templates()
     shown = 0
     for spec in specs:
         if shown >= 3:
@@ -2308,7 +2364,7 @@ def main(argv: list[str] | None = None) -> int:
                              "# comments allowed) against the supplied FITS tiles and report "
                              "quasar recovery accuracy; skips single-object analysis")
     parser.add_argument("--z-min", type=float, default=0.0)
-    parser.add_argument("--z-max", type=float, default=5.0)
+    parser.add_argument("--z-max", type=float, default=9.0)
     parser.add_argument("--z-step", type=float, default=0.002)
     parser.add_argument("--peak-snr", type=float, default=3.0,
                         help="Minimum continuum-subtracted S/N for candidate peak listing")
@@ -2428,7 +2484,7 @@ def main(argv: list[str] | None = None) -> int:
             print_template_match_summary(match_summary)
             make_template_match_plot(specs, match_summary,
                                      output_dir / "06_template_match.png",
-                                     args.z_min, args.z_max)
+                                     args.z_min, args.z_max, templates=templates)
             if (match_summary["classification"] == "QUASAR" and args.z is None
                     and match_summary["best_quasar"] is not None):
                 z_sugg = match_summary["best_quasar"]["redshift"]

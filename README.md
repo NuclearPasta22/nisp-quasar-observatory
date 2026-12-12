@@ -103,15 +103,32 @@ redshift grid:
 python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 --match-templates
 ```
 
-Embedded templates: a rest-frame quasar composite (power-law continuum,
-f_nu ~ nu^-0.44, plus 26 broad/narrow emission lines and Fe II pseudo-continuum
-bumps, 950-18000 A rest) and blackbody star templates (O through M, 950-25000 A).
-The fit is **scale-only** (no free offset), which keeps it sensitive to the
-continuum shape, and uses an **absorption-tolerant** score: emission mismatches
-count fully, while BAL troughs / host or intervening absorption are capped at
-5 sigma so they cannot dominate. Classification compares the best quasar and
-star fits: delta-chi2 >= +10 favours QUASAR, <= -10 favours STAR; the quasar
-redshift window is the delta-chi2 = 1 region of the chi2(z) curve.
+Embedded templates: a rest-frame quasar composite (optical power-law continuum,
+f_nu ~ nu^-0.44, flattening to f_nu ~ nu^-1.57 below 1200 A rest after the
+HST/Telfer far-UV composite, plus 28 broad/narrow emission lines and Fe II
+pseudo-continuum bumps, 800-18000 A rest) and blackbody star templates (O
+through M, 950-25000 A). The fit is **scale-only** (no free offset), which
+keeps it sensitive to the continuum shape, and uses an **absorption-tolerant**
+score: emission mismatches count fully, while BAL troughs / host or intervening
+absorption are capped at 5 sigma so they cannot dominate. Classification
+compares the best quasar and star fits: delta-chi2 >= +5 favours QUASAR,
+<= -5 favours STAR; the quasar redshift window is the delta-chi2 = 1 region of
+the chi2(z) curve.
+
+### High-redshift support (z > 5)
+
+The default redshift grid runs to `--z-max 9`. For high-z work the template
+includes a simplified Madau (1995)-style **intergalactic absorption component**:
+the Lyman-alpha forest attenuates the continuum below 1215.67 A rest with
+increasing redshift, and the spectrum goes dark below the Lyman limit, so the
+break itself becomes a redshift-locking feature once it enters the NISP range
+(above z ~ 6.6 in the blue grism). High-z solutions are never returned silently:
+
+- a best fit at z > 5 always prints an **"unvalidated"** warning (the validation
+  suite covers z < 5 plus synthetic checks at z = 5.4 and z = 7.0), and
+- whenever a local chi2 minimum on the other side of z = 5 comes within the
+  classification threshold of the best fit, a warning lists it, so a possible
+  high-z quasar is never quietly collapsed onto a z ~ 0.5 solution.
 
 Outputs `template_matches.csv` (all templates), `06_template_match.png`
 (chi2 vs redshift + best-fit overlay), and a suggested `--z` when the object
@@ -144,6 +161,23 @@ python nisp_quasar_workbench.py tile1.fits tile2.fits \
 
 Per-object results (classification, best redshift, chi2, recovered flag) are
 written to `batch_template_verification.csv`.
+
+## Host-galaxy science (roadmap)
+
+At higher redshift the quasar spectrum alone cannot constrain the host: the
+strategy shifts to **imaging**, separating the point source from the host with
+an accurate PSF model (Euclid VIS can do this for luminous hosts to z ~ 1-1.5;
+beyond that it takes JWST-class sharpness), then fitting stellar-population
+models to the **host-only multi-band SED**. Bracketing the 4000 A break and the
+rest-frame near-infrared is the key: at z = 2 the break sits in Euclid J/H, and
+the rest near-IR needs Spitzer/JWST. Spectra then contribute statistically
+(stack many quasar spectra of similar type and subtract a quasar model for the
+average host) or for special objects (host-dominated obscured/red quasars,
+low-luminosity AGN showing stellar absorption individually; narrow lines such
+as [O II] hint at star formation but are AGN-contaminated). A promising
+nearby test case for host work is **J175505 (z = 0.081)**, very bright and
+classified by Gaia as a galaxy. This is future work; the present tool is a
+1D spectral workbench and does not perform image decomposition or SED fitting.
 
 ## Fitting robustness
 
