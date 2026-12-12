@@ -16,6 +16,17 @@ python nisp_quasar_workbench.py blue.fits.gz red.fits.gz \
 # Get a rough line-template redshift scan (suggestions only)
 python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 --auto-z
 
+# Classify the spectrum (quasar vs star) and fit z by full-spectrum template matching
+python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 --match-templates
+
+# Use your own template library instead of the embedded ones
+python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 \
+    --match-templates --template-dir my_templates/
+
+# Batch-verify a list of known quasar OBJ_IDs against the supplied tiles
+python nisp_quasar_workbench.py tile1.fits tile2.fits \
+    --batch-verify verified_quasar_obj_ids.txt
+
 The default native Euclid scaling is applied:
   SIGNAL * 1e-16 erg s-1 cm-2 Angstrom-1
   sqrt(VAR) * 1e-16 erg s-1 cm-2 Angstrom-1
@@ -445,6 +456,525 @@ def scan_redshift(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.0,
         if len(collapsed) >= 10:
             break
     return collapsed
+
+
+# ---------------------------------------------------------------------------
+# Template matching: star/quasar classification and redshift estimation
+# ---------------------------------------------------------------------------
+
+# Embedded rest-frame quasar composite: f_lambda continuum ~ lambda^-1.56
+# (f_nu ~ nu^-0.44) plus the broad/narrow emission lines typical of
+# optically selected quasars. Amplitudes are in units of the local continuum.
+_QSO_EMISSION_LINES = (
+    ("Ly-alpha", 1215.67, 2.00, 3000.0),
+    ("N V", 1240.5, 0.60, 3000.0),
+    ("Fe II uv", 1300.0, 0.25, 5000.0),
+    ("Si IV", 1399.8, 0.50, 3200.0),
+    ("C IV", 1549.06, 1.30, 2900.0),
+    ("He II 1640", 1640.4, 0.20, 2400.0),
+    ("C III]", 1908.73, 0.90, 2400.0),
+    ("Fe II 2400", 2400.0, 0.45, 5500.0),
+    ("Mg II", 2798.75, 1.40, 2600.0),
+    ("Fe II 2900", 2900.0, 0.30, 6000.0),
+    ("[Ne V]", 3425.9, 0.12, 600.0),
+    ("[O II]", 3727.1, 0.20, 500.0),
+    ("H-delta", 4101.7, 0.12, 4000.0),
+    ("H-gamma", 4340.47, 0.20, 4000.0),
+    ("He II 4686", 4685.7, 0.06, 3000.0),
+    ("H-beta", 4861.33, 0.35, 4200.0),
+    ("[O III] 4959", 4958.91, 0.10, 500.0),
+    ("[O III] 5007", 5006.84, 0.30, 500.0),
+    ("H-alpha", 6562.80, 0.90, 3800.0),
+    ("[S III] 9069", 9068.60, 0.12, 500.0),
+    ("[S III] 9531", 9530.60, 0.15, 500.0),
+    ("He I 10830", 10830.0, 0.25, 2500.0),
+    ("Pa-delta", 10049.4, 0.08, 4000.0),
+    ("Pa-gamma", 10941.0, 0.10, 4000.0),
+    ("[Fe II] 12567", 12567.0, 0.08, 500.0),
+    ("Pa-beta", 12818.0, 0.15, 4000.0),
+)
+
+_STAR_TEMPLATES = (
+    ("O-star 30000K", 30000.0),
+    ("B-star 20000K", 20000.0),
+    ("A-star 10500K", 10500.0),
+    ("F-star 7500K", 7500.0),
+    ("G-star 6200K", 6200.0),
+    ("K-star 4800K", 4800.0),
+    ("M-star 3500K", 3500.0),
+)
+
+_TEMPLATE_CACHE: dict = {}
+
+
+def _qso_rest_template() -> tuple[np.ndarray, np.ndarray]:
+    if "qso" in _TEMPLATE_CACHE:
+        return _TEMPLATE_CACHE["qso"]
+    wl = np.geomspace(950.0, 18000.0, 2400)
+    flux = (wl / 1450.0) ** -1.56
+    for _, rest, amp, fwhm in _QSO_EMISSION_LINES:
+        cont = (rest / 1450.0) ** -1.56
+        sigma_a = rest * fwhm / C_KMS / 2.35482
+        flux = flux + amp * cont * np.exp(-0.5 * ((wl - rest) / sigma_a) ** 2)
+    flux = flux / np.median(flux)
+    _TEMPLATE_CACHE["qso"] = (wl, flux)
+    return _TEMPLATE_CACHE["qso"]
+
+
+def _star_templates() -> list[tuple[str, np.ndarray, np.ndarray]]:
+    if "stars" in _TEMPLATE_CACHE:
+        return _TEMPLATE_CACHE["stars"]
+    wl = np.geomspace(950.0, 25000.0, 2400)
+    out = []
+    for label, teff in _STAR_TEMPLATES:
+        b = _planck_b_lambda(wl * 1e-10, np.array([teff]))[0]
+        b = b / np.median(b)
+        out.append((label, wl, b))
+    _TEMPLATE_CACHE["stars"] = out
+    return out
+
+
+def embedded_templates() -> dict[str, list[tuple[str, np.ndarray, np.ndarray]]]:
+    qw, qf = _qso_rest_template()
+    return {"quasar": [("embedded-qso-composite", qw, qf)],
+            "star": list(_star_templates())}
+
+
+def _template_class_from_name(name: str) -> str | None:
+    lowered = name.lower()
+    if any(tag in lowered for tag in ("qso", "quasar", "agn")):
+        return "quasar"
+    if any(tag in lowered for tag in ("star", "stellar", "dwarf", "giant")):
+        return "star"
+    return None
+
+
+def _clean_template(wl: np.ndarray, fl: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    ok = np.isfinite(wl) & np.isfinite(fl) & (wl > 0)
+    wl, fl = wl[ok], fl[ok]
+    if wl.size < 50:
+        return None
+    order = np.argsort(wl)
+    wl, fl = wl[order], fl[order]
+    keep = np.concatenate(([True], np.diff(wl) > 0))
+    wl, fl = wl[keep], fl[keep]
+    norm = np.median(fl)
+    if not np.isfinite(norm) or norm == 0:
+        return None
+    return wl, fl / norm
+
+
+def _read_template_fits(path: Path) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    out = []
+    with fits.open(path) as hdul:
+        for hdu in hdul:
+            names = _column_names(hdu)
+            if "WAVELENGTH" not in names:
+                continue
+            flux_col = next((c for c in ("SIGNAL", "FLUX") if c in names), None)
+            if flux_col is None:
+                continue
+            wl = np.squeeze(np.asarray(hdu.data[names.intersection({"WAVELENGTH"}).pop()], float))
+            fl = np.squeeze(np.asarray(hdu.data[flux_col], float))
+            cleaned = _clean_template(wl, fl)
+            if cleaned is not None:
+                out.append((f"{path.stem}#{hdu.name}", cleaned[0], cleaned[1]))
+    return out
+
+
+def load_external_templates(template_dir: Path) -> dict[str, list[tuple[str, np.ndarray, np.ndarray]]]:
+    classes: dict[str, list[tuple[str, np.ndarray, np.ndarray]]] = {"quasar": [], "star": []}
+    suffixes = {".txt", ".dat", ".csv", ".fits"}
+    for path in sorted(template_dir.iterdir()):
+        if not path.is_file():
+            continue
+        if not (path.suffix.lower() in suffixes or path.name.lower().endswith(".fits.gz")):
+            continue
+        cls = _template_class_from_name(path.stem)
+        entries: list[tuple[str, np.ndarray, np.ndarray]] = []
+        try:
+            if path.suffix.lower() == ".fits" or path.name.lower().endswith(".fits.gz"):
+                entries = _read_template_fits(path)
+            else:
+                table = np.genfromtxt(path, comments="#")
+                table = np.atleast_2d(table)
+                if table.shape[1] < 2:
+                    raise ValueError("need at least two columns (wavelength, flux)")
+                cleaned = _clean_template(table[:, 0], table[:, 1])
+                if cleaned is not None:
+                    entries = [(path.stem, cleaned[0], cleaned[1])]
+        except Exception as exc:
+            print(f"WARNING: could not read template {path.name}: {exc}", file=sys.stderr)
+            continue
+        if not entries:
+            print(f"WARNING: no usable template data in {path.name}", file=sys.stderr)
+            continue
+        if cls is None:
+            print(f"WARNING: skipping {path.name}: name needs 'qso'/'quasar'/'agn' or "
+                  "'star'/'stellar'/'dwarf'/'giant' to assign a class", file=sys.stderr)
+            continue
+        classes[cls].extend(entries)
+    return classes
+
+
+def _weighted_scale_template_fit(t: np.ndarray, y: np.ndarray,
+                                 sigma: np.ndarray,
+                                 absorb_cap: float = 5.0) -> tuple[float, float, float]:
+    """Weighted scale-only model y ~ a*t with an absorption-tolerant score.
+
+    Fitting only the amplitude (no free offset) keeps the test sensitive to the
+    continuum SHAPE, which is what separates a quasar power-law plus emission
+    lines from a stellar continuum. The score caps absorption-like (negative)
+    residuals at absorb_cap sigma: emission mismatches always count fully, but
+    BAL troughs, host-galaxy ISM absorption, or intervening absorbers cannot
+    dominate the classification."""
+    w = 1.0 / sigma ** 2
+    stt = float((w * t * t).sum())
+    if not np.isfinite(stt) or stt <= 0:
+        return float("inf"), 0.0, 0.0
+    a = float((w * t * y).sum()) / stt
+    resid = y - a * t
+    cap = absorb_cap * sigma
+    w2 = np.where(resid < 0, w * np.minimum(1.0, (cap / np.abs(resid)) ** 2), w)
+    stt2 = float((w2 * t * t).sum())
+    if not np.isfinite(stt2) or stt2 <= 0:
+        return float("inf"), 0.0, 0.0
+    a = float((w2 * t * y).sum()) / stt2
+    resid = y - a * t
+    r = resid / sigma
+    loss = np.where(resid >= 0, r * r, np.minimum(r * r, absorb_cap ** 2))
+    return float(loss.sum()), float(a), 0.0
+
+
+def _match_prepare_spec(spec: Spectrum) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    good = spec.good
+    wl = spec.wavelength[good]
+    fl = spec.flux[good]
+    if wl.size < 30:
+        return None
+    norm = np.median(fl)
+    if not np.isfinite(norm) or norm <= 0:
+        return None
+    err = np.where(np.isfinite(spec.error[good]) & (spec.error[good] > 0),
+                   spec.error[good], 0.0)
+    floor = 0.05 * norm
+    sigma = np.sqrt(err ** 2 + floor ** 2) / norm
+    return wl, fl / norm, sigma
+
+
+def _z_confidence_window(curve: np.ndarray, z_values: np.ndarray,
+                         imin: int) -> tuple[float, float]:
+    level = curve[imin] + 1.0
+    lo = imin
+    while lo > 0 and curve[lo - 1] <= level:
+        lo -= 1
+    hi = imin
+    while hi < curve.size - 1 and curve[hi + 1] <= level:
+        hi += 1
+    return float(z_values[lo]), float(z_values[hi])
+
+
+def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 5.0,
+                    dz: float = 0.005, templates: dict | None = None,
+                    chi2_red_limit: float = 100.0,
+                    delta_chi2_threshold: float = 10.0) -> tuple[list[dict], dict]:
+    """Classify a spectrum (quasar vs star) and fit a redshift by matching the
+    full continuum+line shape against templates. Returns (rows, summary)."""
+    if templates is None:
+        templates = embedded_templates()
+
+    prepared = []
+    for spec in specs:
+        p = _match_prepare_spec(spec)
+        if p is not None:
+            prepared.append(p)
+    if not prepared:
+        raise ValueError("no usable spectrum bins for template matching")
+    n_good_total = sum(p[0].size for p in prepared)
+
+    rows: list[dict] = []
+    curves: dict[str, np.ndarray] = {}
+    best = {"quasar": None, "star": None}
+    z_values = np.arange(z_min, z_max + dz / 2, dz)
+
+    for label, twl, tfl in templates["quasar"]:
+        chi2_curve = np.full(z_values.size, np.inf)
+        cov_curve = np.zeros(z_values.size)
+        for iz, z in enumerate(z_values):
+            total = 0.0
+            used = 0
+            ok = True
+            for wl, fl, sig in prepared:
+                rest = wl / (1.0 + z)
+                inrange = (rest >= twl[0]) & (rest <= twl[-1])
+                n_in = int(inrange.sum())
+                if n_in < 30:
+                    ok = False
+                    break
+                t = np.interp(rest[inrange], twl, tfl)
+                c2, _, _ = _weighted_scale_template_fit(t, fl[inrange], sig[inrange])
+                total += c2
+                used += n_in
+            if ok and np.isfinite(total):
+                dof = max(used - len(prepared), 1)
+                chi2_curve[iz] = total / dof
+                cov_curve[iz] = used / n_good_total
+        chi2_curve[cov_curve < 0.9] = np.inf
+        if not np.isfinite(chi2_curve).any():
+            continue
+        imin = int(np.argmin(chi2_curve))
+        z_lo, z_hi = _z_confidence_window(chi2_curve, z_values, imin)
+        row = {"class": "quasar", "template": label,
+               "redshift": float(z_values[imin]), "z_err_low": z_lo, "z_err_high": z_hi,
+               "chi2_reduced": float(chi2_curve[imin]), "coverage": float(cov_curve[imin])}
+        rows.append(row)
+        curves[label] = chi2_curve
+        if best["quasar"] is None or row["chi2_reduced"] < best["quasar"]["chi2_reduced"]:
+            best["quasar"] = row
+
+    for label, swl, sfl in templates["star"]:
+        total = 0.0
+        used = 0
+        ok = True
+        for wl, fl, sig in prepared:
+            inrange = (wl >= swl[0]) & (wl <= swl[-1])
+            n_in = int(inrange.sum())
+            if n_in < 30:
+                ok = False
+                break
+            t = np.interp(wl[inrange], swl, sfl)
+            c2, _, _ = _weighted_scale_template_fit(t, fl[inrange], sig[inrange])
+            total += c2
+            used += n_in
+        if not ok or not np.isfinite(total) or used / n_good_total < 0.9:
+            continue
+        dof = max(used - len(prepared), 1)
+        row = {"class": "star", "template": label, "redshift": 0.0,
+               "z_err_low": 0.0, "z_err_high": 0.0,
+               "chi2_reduced": total / dof, "coverage": used / n_good_total}
+        rows.append(row)
+        if best["star"] is None or row["chi2_reduced"] < best["star"]["chi2_reduced"]:
+            best["star"] = row
+
+    q, s = best["quasar"], best["star"]
+    if q is None and s is None:
+        classification = "NO_USABLE_TEMPLATE"
+        delta = float("nan")
+    elif q is None:
+        delta = float("nan")
+        classification = "STAR" if s["chi2_reduced"] <= chi2_red_limit else "POOR_FIT"
+    elif s is None:
+        delta = float("nan")
+        classification = "QUASAR" if q["chi2_reduced"] <= chi2_red_limit else "POOR_FIT"
+    else:
+        delta = s["chi2_reduced"] - q["chi2_reduced"]
+        if min(q["chi2_reduced"], s["chi2_reduced"]) > chi2_red_limit:
+            classification = "POOR_FIT"
+        elif delta >= delta_chi2_threshold:
+            classification = "QUASAR"
+        elif delta <= -delta_chi2_threshold:
+            classification = "STAR"
+        else:
+            classification = "AMBIGUOUS"
+
+    curve_z = None
+    curve = None
+    if q is not None and q["template"] in curves:
+        curve_z = z_values
+        curve = curves[q["template"]]
+    summary = {
+        "classification": classification,
+        "delta_chi2_reduced": delta,
+        "best_quasar": q,
+        "best_star": s,
+        "chi2_curve_z": curve_z,
+        "chi2_curve": curve,
+        "n_bins": n_good_total,
+        "n_spectra": len(prepared),
+    }
+    return rows, summary
+
+
+def print_template_match_summary(summary: dict) -> None:
+    print("\nTemplate-match classification:")
+    q, s = summary["best_quasar"], summary["best_star"]
+    if q is not None:
+        print(f"  best quasar : {q['template']:<24s} z={q['redshift']:.4f} "
+              f"(+{q['z_err_high'] - q['redshift']:.4f}/-{q['redshift'] - q['z_err_low']:.4f})  "
+              f"chi2_red={q['chi2_reduced']:.2f}  coverage={q['coverage']:.0%}")
+    else:
+        print("  best quasar : none usable")
+    if s is not None:
+        print(f"  best star   : {s['template']:<24s} chi2_red={s['chi2_reduced']:.2f}  "
+              f"coverage={s['coverage']:.0%}")
+    else:
+        print("  best star   : none usable")
+    if np.isfinite(summary["delta_chi2_reduced"]):
+        print(f"  delta chi2_red (star - quasar) = {summary['delta_chi2_reduced']:.2f} "
+              f"(>= +10 favours QUASAR, <= -10 favours STAR)")
+    print(f"  classification: {summary['classification']}  "
+          f"({summary['n_bins']} good bins in {summary['n_spectra']} spectrum(s))")
+
+
+def make_template_match_plot(specs: list[Spectrum], summary: dict, output_path: Path,
+                             z_min: float, z_max: float) -> None:
+    q, s = summary["best_quasar"], summary["best_star"]
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8))
+
+    if summary["chi2_curve"] is not None:
+        ax1.plot(summary["chi2_curve_z"], summary["chi2_curve"], color="#1f77b4", lw=1.2)
+        ax1.set_yscale("log")
+        ax1.set_xlim(z_min, z_max)
+        ax1.set_xlabel("trial redshift")
+        ax1.set_ylabel("reduced chi2 (quasar template)")
+        ax1.set_title("Template-match chi2 vs redshift")
+        if q is not None:
+            ax1.axvspan(q["z_err_low"], q["z_err_high"], color="#ff7f0e", alpha=0.25,
+                        label=f"z = {q['redshift']:.4f} (delta-chi2 = 1 window)")
+            ax1.axvline(q["redshift"], color="#ff7f0e", lw=1.0)
+        if s is not None:
+            ax1.axhline(s["chi2_reduced"], color="#2ca02c", ls="--", lw=1.0,
+                        label=f"best star: {s['template']} ({s['chi2_reduced']:.2f})")
+        ax1.legend(fontsize=8)
+    else:
+        ax1.text(0.5, 0.5, "no quasar-template chi2 curve", ha="center", va="center",
+                 transform=ax1.transAxes)
+
+    templates = embedded_templates()
+    shown = 0
+    for spec in specs:
+        if shown >= 3:
+            break
+        p = _match_prepare_spec(spec)
+        if p is None:
+            continue
+        wl, fl, sig = p
+        ax2.plot(wl, fl, color="#555555", lw=0.6, label=f"{spec.label} (normalized)")
+        if q is not None:
+            twl, tfl = next(t[1:] for t in templates["quasar"] if t[0] == q["template"])
+            rest = wl / (1.0 + q["redshift"])
+            inrange = (rest >= twl[0]) & (rest <= twl[-1])
+            if inrange.any():
+                t = np.interp(rest[inrange], twl, tfl)
+                _, a, _ = _weighted_scale_template_fit(t, fl[inrange], sig[inrange])
+                ax2.plot(wl[inrange], a * t, color="#d62728", lw=1.0,
+                         label=f"quasar fit z={q['redshift']:.4f}")
+        if s is not None:
+            swl, sfl = next(t[1:] for t in templates["star"] if t[0] == s["template"])
+            inrange = (wl >= swl[0]) & (wl <= swl[-1])
+            if inrange.any():
+                t = np.interp(wl[inrange], swl, sfl)
+                _, a, _ = _weighted_scale_template_fit(t, fl[inrange], sig[inrange])
+                ax2.plot(wl[inrange], a * t, color="#2ca02c", ls="--", lw=1.0,
+                         label=f"star fit: {s['template']}")
+        shown += 1
+    ax2.set_xlabel("observed wavelength (Angstrom)")
+    ax2.set_ylabel("median-normalized flux")
+    ax2.set_title(f"Best-fit templates (classification: {summary['classification']})")
+    if shown:
+        ax2.legend(fontsize=8)
+
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+
+
+def index_obj_ids(fits_files: list[str]) -> dict[int, str]:
+    index: dict[int, str] = {}
+    for filename in fits_files:
+        try:
+            with fits.open(filename, memmap=True) as hdul:
+                for hdu in hdul:
+                    val = hdu.header.get("OBJ_ID")
+                    if val is None:
+                        continue
+                    try:
+                        oid = int(str(val).strip())
+                    except ValueError:
+                        continue
+                    index.setdefault(oid, filename)
+        except Exception as exc:
+            print(f"WARNING: could not index {filename}: {exc}", file=sys.stderr)
+    return index
+
+
+def run_batch_verification(args, output_dir: Path) -> int:
+    """Batch mode: classify every listed OBJ_ID and report quasar recovery
+    accuracy against the provided list of known quasars."""
+    list_path = Path(args.batch_verify)
+    ids: list[int] = []
+    for line in list_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            ids.append(int(line.split()[0]))
+        except ValueError:
+            print(f"WARNING: skipping non-numeric list entry: {line!r}", file=sys.stderr)
+    if not ids:
+        print("ERROR: no usable OBJ_IDs in the verification list.", file=sys.stderr)
+        return 2
+
+    templates = embedded_templates()
+    if args.template_dir:
+        ext = load_external_templates(Path(args.template_dir))
+        for cls in ("quasar", "star"):
+            if ext.get(cls):
+                templates[cls] = ext[cls]
+
+    print(f"Indexing {len(args.fits_files)} FITS file(s)...")
+    index = index_obj_ids(args.fits_files)
+    print(f"Indexed {len(index)} unique OBJ_IDs.\n")
+
+    rows = []
+    recovered = 0
+    found = 0
+    for oid in ids:
+        fname = index.get(oid)
+        row = {"obj_id": oid,
+               "source_file": Path(fname).name if fname else "",
+               "status": "", "classification": "", "best_redshift": "",
+               "chi2_reduced_quasar": "", "chi2_reduced_star": "",
+               "delta_chi2_reduced": "", "recovered_as_quasar": 0}
+        if fname is None:
+            row["status"] = "NOT_IN_PROVIDED_DATA"
+            rows.append(row)
+            continue
+        found += 1
+        try:
+            spec = read_euclid_spectrum(
+                fname, oid, None, args.flux_scale,
+                quality_min=args.quality_min, reject_mask_bits=args.reject_mask_bits
+            )
+            _, summary = match_templates([spec], args.z_min, args.z_max,
+                                         args.match_z_step, templates=templates)
+            q, s = summary["best_quasar"], summary["best_star"]
+            row["classification"] = summary["classification"]
+            row["best_redshift"] = q["redshift"] if q else ""
+            row["chi2_reduced_quasar"] = q["chi2_reduced"] if q else ""
+            row["chi2_reduced_star"] = s["chi2_reduced"] if s else ""
+            row["delta_chi2_reduced"] = summary["delta_chi2_reduced"]
+            if summary["classification"] == "QUASAR":
+                recovered += 1
+                row["recovered_as_quasar"] = 1
+        except Exception as exc:
+            row["status"] = f"ERROR: {exc}"
+        rows.append(row)
+
+    _write_csv(output_dir / "batch_template_verification.csv", rows)
+    print("Batch template-match verification of known quasars:")
+    print(f"  requested: {len(ids)}   found in data: {found}   "
+          f"recovered as QUASAR: {recovered}")
+    if found:
+        print(f"  quasar recovery accuracy: {recovered / found:.1%} "
+              f"({recovered}/{found} of the objects present in the data)")
+    misses = [r["obj_id"] for r in rows if r["source_file"] and not r["recovered_as_quasar"]]
+    if misses:
+        preview = ", ".join(str(m) for m in misses[:20])
+        more = " ..." if len(misses) > 20 else ""
+        print(f"  not recovered ({len(misses)}): {preview}{more}")
+    print(f"\nPer-object results written to {output_dir / 'batch_template_verification.csv'}")
+    return 0
 
 
 def _gaussian_linear(x, intercept, slope, amplitude, sigma, center):
@@ -1762,6 +2292,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="Adopted spectroscopic redshift; enables rest-frame/luminosity products")
     parser.add_argument("--auto-z", action="store_true",
                         help="Run a rough emission-line template redshift scan and save candidate z values")
+    parser.add_argument("--match-templates", action="store_true",
+                        help="Classify the spectrum (quasar vs star) and fit a redshift by "
+                             "full-spectrum template matching (chi2 over a redshift grid)")
+    parser.add_argument("--template-dir", default=None, metavar="DIR",
+                        help="Directory of user templates (.txt/.dat/.csv/.fits, two columns "
+                             "wavelength/flux). File names containing 'qso'/'quasar'/'agn' are "
+                             "rest-frame quasar templates, 'star'/'stellar'/'dwarf'/'giant' are "
+                             "observed-frame star templates. Replaces the embedded templates "
+                             "for those classes")
+    parser.add_argument("--match-z-step", type=float, default=0.005,
+                        help="Redshift grid step for --match-templates (default 0.005)")
+    parser.add_argument("--batch-verify", default=None, metavar="OBJ_ID_LIST",
+                        help="Batch mode: verify a list of known quasar OBJ_IDs (one per line, "
+                             "# comments allowed) against the supplied FITS tiles and report "
+                             "quasar recovery accuracy; skips single-object analysis")
     parser.add_argument("--z-min", type=float, default=0.0)
     parser.add_argument("--z-max", type=float, default=5.0)
     parser.add_argument("--z-step", type=float, default=0.002)
@@ -1803,8 +2348,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--render-px must be between 64 and 4000")
     if not 0.0 <= args.inclination <= 90.0:
         parser.error("--inclination must lie between 0 and 90 degrees")
+    if not 0.0 < args.match_z_step <= 0.1:
+        parser.error("--match-z-step must lie between 0 (exclusive) and 0.1")
 
     output_dir = Path(args.out)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.batch_verify:
+        return run_batch_verification(args, output_dir)
+
     specs = []
     for filename in args.fits_files:
         try:
@@ -1821,7 +2373,6 @@ def main(argv: list[str] | None = None) -> int:
         if len(ids) > 1:
             parser.error(f"Input files resolved to different OBJ_IDs: {sorted(ids)}")
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     peaks_by_spec = []
     all_peaks = []
     for spec in specs:
@@ -1856,6 +2407,35 @@ def main(argv: list[str] | None = None) -> int:
                 print("  No useful multi-feature redshift candidates found in this scan.")
         except Exception as exc:
             print(f"WARNING: redshift scan failed: {exc}", file=sys.stderr)
+
+    if args.match_templates:
+        templates = embedded_templates()
+        if args.template_dir:
+            try:
+                ext = load_external_templates(Path(args.template_dir))
+                for cls in ("quasar", "star"):
+                    if ext.get(cls):
+                        templates[cls] = ext[cls]
+                print(f"\nLoaded external templates: {len(templates['quasar'])} quasar, "
+                      f"{len(templates['star'])} star")
+            except Exception as exc:
+                print(f"WARNING: could not load --template-dir ({exc}); "
+                      "using embedded templates", file=sys.stderr)
+        try:
+            match_rows, match_summary = match_templates(
+                specs, args.z_min, args.z_max, args.match_z_step, templates=templates)
+            _write_csv(output_dir / "template_matches.csv", match_rows)
+            print_template_match_summary(match_summary)
+            make_template_match_plot(specs, match_summary,
+                                     output_dir / "06_template_match.png",
+                                     args.z_min, args.z_max)
+            if (match_summary["classification"] == "QUASAR" and args.z is None
+                    and match_summary["best_quasar"] is not None):
+                z_sugg = match_summary["best_quasar"]["redshift"]
+                print(f"\nSuggested --z {z_sugg:.4f} "
+                      "(re-run with --z for line fits and derived properties).")
+        except Exception as exc:
+            print(f"WARNING: template matching failed: {exc}", file=sys.stderr)
 
     if args.z is not None:
         dl_cm = float(Planck18.luminosity_distance(args.z).to("cm").value)
@@ -1915,6 +2495,9 @@ def main(argv: list[str] | None = None) -> int:
     print("  candidate_peaks.csv")
     if args.auto_z:
         print("  redshift_candidates.csv")
+    if args.match_templates:
+        print("  template_matches.csv")
+        print("  06_template_match.png")
     print("  spectrum_bins.csv")
     return 0
 

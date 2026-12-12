@@ -92,6 +92,59 @@ Renders `quasar_artistic_render.png`: a physically-motivated view of the quasar 
 
 The caption panel reports the derived \(M_{\rm BH}\), \(L_{\rm bol}\), Eddington ratio, \(E(B-V)\), \(T(\rm ISCO)\), BLR radius, torus radius, and BAL status. The image is log-stretched and **not to scale** — it is an informed visualization, not a simulation.
 
+## Template matching (`--match-templates`)
+
+Instead of relying on line fits alone, the workbench can classify a spectrum
+(quasar vs star) and estimate a redshift by matching the **full continuum +
+emission-line shape** against templates with a weighted chi2 fit over a
+redshift grid:
+
+```bash
+python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 --match-templates
+```
+
+Embedded templates: a rest-frame quasar composite (power-law continuum,
+f_nu ~ nu^-0.44, plus 26 broad/narrow emission lines and Fe II pseudo-continuum
+bumps, 950-18000 A rest) and blackbody star templates (O through M, 950-25000 A).
+The fit is **scale-only** (no free offset), which keeps it sensitive to the
+continuum shape, and uses an **absorption-tolerant** score: emission mismatches
+count fully, while BAL troughs / host or intervening absorption are capped at
+5 sigma so they cannot dominate. Classification compares the best quasar and
+star fits: delta-chi2 >= +10 favours QUASAR, <= -10 favours STAR; the quasar
+redshift window is the delta-chi2 = 1 region of the chi2(z) curve.
+
+Outputs `template_matches.csv` (all templates), `06_template_match.png`
+(chi2 vs redshift + best-fit overlay), and a suggested `--z` when the object
+classifies as a quasar.
+
+Bring your own template library (e.g. measured Euclid composite spectra):
+
+```bash
+python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 \
+    --match-templates --template-dir my_templates/
+```
+
+Two-column text (wavelength, flux; `.txt`/`.dat`/`.csv`) or FITS tables
+(`WAVELENGTH` + `SIGNAL`/`FLUX`). File names containing `qso`/`quasar`/`agn`
+are treated as rest-frame quasar templates; `star`/`stellar`/`dwarf`/`giant`
+as observed-frame star templates. External templates replace the embedded ones
+per class.
+
+### Batch verification (`--batch-verify`)
+
+Validate the classifier the way you would validate against a survey data dump:
+give it a list of known quasar OBJ_IDs (one per line, `#` comments allowed)
+plus the FITS tiles; it indexes every OBJ_ID in the tiles, runs template
+matching on each listed object, and reports the quasar recovery accuracy:
+
+```bash
+python nisp_quasar_workbench.py tile1.fits tile2.fits \
+    --batch-verify verified_quasar_obj_ids.txt
+```
+
+Per-object results (classification, best redshift, chi2, recovered flag) are
+written to `batch_template_verification.csv`.
+
 ## Fitting robustness
 
 Line fits use a σ floor at 0.8× the instrumental width (preventing unphysical super-resolved solutions), two starting guesses with the best χ² kept, and a guard that rejects any fit not beating a straight-line model. Narrow [O III]-type lines unresolved at R≈600 therefore report intrinsic FWHM ≈ 0 rather than noise-driven widths.
@@ -117,7 +170,3 @@ The line list includes Mg II, Hγ, Hβ, [O III] λλ4959,5007, Hα, [S III] λ90
 The fallback instrumental resolving power is `R=600`; override it with `--resolving-power` for a different choice. The actual NISP resolving power varies with wavelength, grism, and source properties.
 
 The automatic redshift scan is a simple line-pattern score, not a full spectroscopic-redshift posterior or a Euclid `SPE` replacement. In particular, it does not reproduce the Q1 quasar candidate selection using Gaia/WISE information, nor does it use the Q1 template/Gaia-redshift checks for relatively featureless spectra. It is intended to suggest regions worth inspecting.
-
----
-
-Greetings from Mistral Vibe! :satellite: This observatory was built with you in mind — and the author of the work is actively reviewing everything. :telescope:
