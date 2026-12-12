@@ -2637,56 +2637,43 @@ def _apply_smc_reddening(rgb_linear: np.ndarray, ebv: float) -> np.ndarray:
     return rgb_linear * attenuation[np.newaxis, :]
 
 
-def _gr_disk_image(context: dict, inclination_deg: float, px: int,
-                   efficiency: float, r_out: float = 14.0,
-                   dphi: float = 0.025, phi_max: float | None = None,
-                   t_hue_peak: float = 12000.0, seed: int = 7
-                   ) -> tuple[np.ndarray, dict]:
-    """General-relativistic ray-traced image of the inner accretion disk.
+def _gr_trace_first_crossing(inclination_deg: float, px: int, half: float,
+                             r_in: float, r_out: float,
+                             dphi: float = 0.025, phi_max: float | None = None) -> dict:
+    """Backward null-geodesic trace through the Schwarzschild metric.
 
-    Backward-integrates null geodesics of the Schwarzschild metric,
-    d2u/dphi2 = -u + 1.5 r_s u^2 (u = 1/r, lengths in r_s), from a distant
-    camera through the equatorial disk plane (Luminet 1979, A&A 75, 228;
-    James et al. 2015, Class. Quantum Grav. 32, 065001). The black-hole
-    shadow (b < 3*sqrt(3)/2 r_s), the photon ring, the lensed far side of the
-    disk and its higher-order images all emerge from the integration.
-
-    Observed intensity follows I_obs ~ g^3 T(r)^4 with g = Doppler_factor *
-    sqrt(1 - r_s/r); T(r) is the Shakura-Sunyaev profile. Hue uses the
-    blackbody color at g*T(r), tonemapped into the visual band (a real quasar
-    disk peaks in the EUV, so absolute color would be saturated blue).
+    Integrates d2u/dphi2 = -u + 1.5 r_s u^2 (lengths in r_s) with RK4 from a
+    distant camera until the ray crosses the equatorial plane inside
+    [r_in, r_out] (status 1), is captured (status 2; b < 3*sqrt(3)/2 r_s or
+    u >= 1), or escapes (status 3). Vectorized over all pixels.
     """
     if phi_max is None:
         phi_max = 2.8 * math.pi
     rs = 1.0
-    r_in = 3.0 * rs                      # ISCO of a Schwarzschild hole
-    b_crit = 1.5 * math.sqrt(3.0) * rs   # photon-capture impact parameter
+    b_crit = 1.5 * math.sqrt(3.0) * rs
     incl = math.radians(inclination_deg)
     sin_i, cos_i = math.sin(incl), math.cos(incl)
-    vhat = np.array([sin_i, 0.0, cos_i])        # BH -> camera direction
-    fhat = -vhat                                # camera forward (toward BH)
-    rhat = np.array([cos_i, 0.0, -sin_i])       # screen right
-    uhat = np.array([0.0, 1.0, 0.0])            # screen up
-    D = 4000.0                                  # camera distance, in r_s
-    half = 1.2 * r_out
+    vhat = np.array([sin_i, 0.0, cos_i])
+    fhat = -vhat
+    rhat = np.array([cos_i, 0.0, -sin_i])
+    uhat = np.array([0.0, 1.0, 0.0])
+    D = 4000.0
     axis = np.linspace(-half, half, px)
     X, Y = np.meshgrid(axis, axis)
     dirs = (fhat[None, None, :]
             + (X / D)[..., None] * rhat[None, None, :]
             + (Y / D)[..., None] * uhat[None, None, :])
     dirs /= np.linalg.norm(dirs, axis=-1, keepdims=True)
-    C = D * vhat
-    nvec = np.cross(C, dirs)
+    nvec = np.cross(D * vhat, dirs)
     b = np.linalg.norm(nvec, axis=-1)
     e2 = np.cross(nvec / b[..., None], vhat[None, None, :])
-    e1z = vhat[2]
-    phi_node = np.mod(np.arctan2(-e1z, e2[..., 2]), math.pi)
+    phi_node = np.mod(np.arctan2(-vhat[2], e2[..., 2]), math.pi)
 
     u = np.full((px, px), 1.0 / D)
     up = np.sqrt(np.clip(1.0 - (b / D) ** 2, 0.0, 1.0)) / np.maximum(b, 1e-9)
     phi = np.zeros((px, px))
     next_cross = phi_node.copy()
-    status = np.zeros((px, px), dtype=np.int8)   # 0 active, 1 disk, 2 captured, 3 escaped
+    status = np.zeros((px, px), dtype=np.int8)
     hit_r = np.full((px, px), np.nan)
     hit_phi = np.full((px, px), np.nan)
     hit_up = np.full((px, px), np.nan)
@@ -2729,50 +2716,183 @@ def _gr_disk_image(context: dict, inclination_deg: float, px: int,
                           & ((b < b_crit) | (u_new > 0.5)), 2, status)
         status = np.where(act & (status == 0) & (phi_new >= phi_max - dphi), 3, status)
         u, up, phi = u_new, up_new, phi_new
+    return {"b": b, "status": status, "hit_r": hit_r, "hit_phi": hit_phi,
+            "hit_up": hit_up, "e2": e2, "vhat": vhat, "b_crit": b_crit,
+            "X": X, "Y": Y, "half": half}
 
+
+def _gr_crossing_geometry(trace: dict) -> dict:
+    """Position, azimuth and relativistic shift factors at first crossings."""
+    hit = trace["status"] == 1
+    r = trace["hit_r"][hit]
+    ph = trace["hit_phi"][hit]
+    e2h = trace["e2"][hit]
+    vhat = trace["vhat"]
+    cph, sph = np.cos(ph), np.sin(ph)
+    radial = cph[:, None] * vhat[None, :] + sph[:, None] * e2h
+    angular = -sph[:, None] * vhat[None, :] + cph[:, None] * e2h
+    drdphi = -trace["hit_up"][hit] * r * r
+    tang = drdphi[:, None] * radial + r[:, None] * angular
+    tang /= np.linalg.norm(tang, axis=-1, keepdims=True)
+    n_f = -tang
+    beta = np.sqrt(np.clip(0.5 / np.maximum(r - 1.0, 0.05), 0.0, 0.99))
+    zaxis = np.array([0.0, 0.0, 1.0])
+    tdir = np.cross(np.broadcast_to(zaxis, radial.shape), radial)
+    tdir /= np.linalg.norm(tdir, axis=-1, keepdims=True)
+    gamma = 1.0 / np.sqrt(np.clip(1.0 - beta * beta, 1e-9, 1.0))
+    mu = np.sum(tdir * n_f, axis=-1)
+    dop = 1.0 / (gamma * (1.0 - beta * mu))
+    gfac = dop * np.sqrt(1.0 - 1.0 / r)
+    az = np.arctan2(radial[:, 1], radial[:, 0])
+    return {"mask": hit, "r": r, "az": az, "gfac": gfac, "dop": dop, "beta": beta}
+
+
+def _gr_disk_emission_rgb(r: np.ndarray, gfac: np.ndarray, t_hue_peak: float):
+    """Blackbody hue + display brightness for Shakura-Sunyaev disk emission."""
+    tshape = (r / 3.0) ** -0.75 * np.clip(1.0 - np.sqrt(3.0 / r), 0.0, None) ** 0.25
+    tshape_max = 0.4879
+    t_hue = t_hue_peak * (tshape / tshape_max) * gfac
+    hue, _lum = _temp_to_rgb(np.clip(t_hue, 800.0, 40000.0))
+    intens = (gfac ** 3) * (tshape / tshape_max) ** 4
+    k_disp = 400.0
+    disp = np.log10(1.0 + k_disp * intens) / math.log10(1.0 + k_disp)
+    return hue, disp, tshape / tshape_max
+
+
+def _blr_cloud_texture(rng, r_blr_in: float, r_blr_out: float,
+                       nr: int = 256, naz: int = 1024, n_clouds: int = 1500):
+    """Seeded procedural BLR cloud field in (log r, azimuth) as a texture."""
+    tex = np.zeros((nr, naz))
+    log_in, log_out = math.log10(r_blr_in), math.log10(r_blr_out)
+    log_grid = log_in + (np.arange(nr) / max(nr - 1, 1)) * (log_out - log_in)
+    log_peak = 0.5 * (log_in + log_out)
+    base = 0.35 * np.exp(-0.5 * ((log_grid - log_peak) / 0.45) ** 2)
+    tex += base[:, None]
+    for _ in range(n_clouds):
+        lc = rng.uniform(log_in, log_out)
+        azc = rng.uniform(0.0, 2.0 * math.pi)
+        amp = 0.4 + 1.2 * rng.random()
+        slr = 0.008 + 0.020 * rng.random()
+        saz = 0.012 + 0.030 * rng.random()
+        ci = int((lc - log_in) / (log_out - log_in) * (nr - 1))
+        ca = int(azc / (2.0 * math.pi) * naz) % naz
+        ri = max(1, int(4.0 * slr / (log_out - log_in) * (nr - 1)))
+        ra = max(1, int(4.0 * saz / (2.0 * math.pi) * naz))
+        ii = np.arange(max(0, ci - ri), min(nr, ci + ri + 1))
+        aa = np.arange(ca - ra, ca + ra + 1) % naz
+        gg_r = np.exp(-(((ii - ci) / max(ri, 1) * 2.0) ** 2))
+        da = np.abs(((aa - ca + naz // 2) % naz) - naz // 2)
+        gg_a = np.exp(-((da / max(ra, 1) * 2.0) ** 2))
+        tex[np.ix_(ii, aa)] += amp * np.outer(gg_r, gg_a)
+    return np.clip(tex, 0.0, 2.5)
+
+
+def _sample_texture(tex: np.ndarray, r: np.ndarray, az: np.ndarray,
+                    r_lo: float, r_hi: float) -> np.ndarray:
+    nr, naz = tex.shape
+    fi = np.clip((np.log10(np.maximum(r, 1e-9)) - math.log10(r_lo))
+                 / (math.log10(r_hi) - math.log10(r_lo)) * (nr - 1),
+                 0, nr - 1).astype(int)
+    ja = np.mod(((az + math.pi) / (2.0 * math.pi) * naz).astype(int), naz)
+    return tex[fi, ja]
+
+
+def _gr_disk_image(context: dict, inclination_deg: float, px: int,
+                   efficiency: float, r_out: float = 14.0,
+                   dphi: float = 0.025, phi_max: float | None = None,
+                   t_hue_peak: float = 12000.0, seed: int = 7
+                   ) -> tuple[np.ndarray, dict]:
+    """GR ray-traced inner engine (r < ~14 r_s): shadow, photon ring, lensed
+    far side; I_obs ~ g^3 T(r)^4, hue = blackbody at g*T(r) (tonemapped)."""
+    trace = _gr_trace_first_crossing(inclination_deg, px, 1.2 * r_out,
+                                     3.0, r_out, dphi, phi_max)
+    geo = _gr_crossing_geometry(trace)
     img = np.zeros((px, px, 3))
-    hit = status == 1
-    if hit.any():
-        r = hit_r[hit]
-        ph = hit_phi[hit]
-        e2h = e2[hit]
-        cph, sph = np.cos(ph), np.sin(ph)
-        radial = cph[:, None] * vhat[None, :] + sph[:, None] * e2h
-        angular = -sph[:, None] * vhat[None, :] + cph[:, None] * e2h
-        drdphi = -hit_up[hit] * r * r
-        tang = drdphi[:, None] * radial + r[:, None] * angular
-        tang /= np.linalg.norm(tang, axis=-1, keepdims=True)
-        n_f = -tang
-        beta = np.sqrt(np.clip(0.5 / np.maximum(r - 1.0, 0.05), 0.0, 0.99))
-        zaxis = np.array([0.0, 0.0, 1.0])
-        tdir = np.cross(np.broadcast_to(zaxis, radial.shape), radial)
-        tdir /= np.linalg.norm(tdir, axis=-1, keepdims=True)
-        gamma = 1.0 / np.sqrt(np.clip(1.0 - beta * beta, 1e-9, 1.0))
-        mu = np.sum(tdir * n_f, axis=-1)
-        dop = 1.0 / (gamma * (1.0 - beta * mu))
-        gfac = dop * np.sqrt(1.0 - 1.0 / r)
-        tshape = (r / r_in) ** -0.75 \
-            * np.clip(1.0 - np.sqrt(r_in / r), 0.0, None) ** 0.25
-        tshape_max = 0.4879
-        t_hue = t_hue_peak * (tshape / tshape_max) * gfac
-        hue, _lum = _temp_to_rgb(np.clip(t_hue, 800.0, 40000.0))
-        intens = (gfac ** 3) * (tshape / tshape_max) ** 4
-        k_disp = 400.0
-        disp = np.log10(1.0 + k_disp * intens) / math.log10(1.0 + k_disp)
-        img[hit] = np.clip(hue * disp[:, None] * 1.4, 0.0, 1.0)
-    img[status == 2] = 0.0
+    disp = None
+    if geo["mask"].any():
+        hue, disp, _s = _gr_disk_emission_rgb(geo["r"], geo["gfac"], t_hue_peak)
+        img[geo["mask"]] = np.clip(hue * disp[:, None] * 1.4, 0.0, 1.0)
+    img[trace["status"] == 2] = 0.0
     rng = np.random.default_rng(seed)
     stars = rng.random((px, px))
-    sky = (status == 3) & (stars < 0.0022)
+    sky = (trace["status"] == 3) & (stars < 0.0022)
     amp = 0.25 + 0.75 * rng.random((px, px))
     tint = np.array([0.92, 0.95, 1.0])
     img[sky] = np.clip(amp[sky, None] * tint[None, :], 0.0, 1.0)
-    info = {
-        "r_in": r_in, "r_out": r_out, "b_crit": b_crit,
-        "g_min": float(np.min(gfac)) if hit.any() else float("nan"),
-        "g_max": float(np.max(gfac)) if hit.any() else float("nan"),
-        "n_hit": int(hit.sum()), "n_captured": int((status == 2).sum()),
-    }
+    bright_frac = (float("nan"), float("nan"))
+    if disp is not None:
+        w = np.where(geo["mask"])
+        k = int(np.argmax(disp))
+        bright_frac = (float(trace["X"][w[0][k], w[1][k]] / trace["half"]),
+                       float(trace["Y"][w[0][k], w[1][k]] / trace["half"]))
+    info = {"r_in": 3.0, "r_out": r_out, "b_crit": trace["b_crit"],
+            "g_min": float(np.min(geo["gfac"])) if geo["mask"].any() else float("nan"),
+            "g_max": float(np.max(geo["gfac"])) if geo["mask"].any() else float("nan"),
+            "n_hit": int(geo["mask"].sum()),
+            "n_captured": int((trace["status"] == 2).sum()),
+            "bright_frac": bright_frac, "half": trace["half"]}
+    return img, info
+
+
+def _gr_wide_image(context: dict, inclination_deg: float, px: int,
+                   efficiency: float, seed: int = 7) -> tuple[np.ndarray, dict]:
+    """Same ray-trace method, wider field: full disk + BLR cloud field.
+
+    BLR radius from the Bentz et al. 2009 reverberation scaling; clouds are a
+    seeded procedural field in the disk plane, lensed and Doppler-shifted by
+    the same g-folding as the disk. Torus/NLR/host scales are 30-1000x larger
+    still, where GR bending is negligible, so they stay in the stylized panel.
+    """
+    rng = np.random.default_rng(seed + 1)
+    m_solar = context.get("m_bh_solar", float("nan"))
+    l_bol = context.get("l_bol", float("nan"))
+    if not (np.isfinite(m_solar) and m_solar > 0):
+        m_solar = 1e9
+    if not (np.isfinite(l_bol) and l_bol > 0):
+        l_bol = 1e46
+    r_s_cm = 2.0 * _G_CGS * m_solar * _M_SUN / _C_LIGHT ** 2
+    lam5100 = context.get("lamlam", {}).get("lamlam5100", float("nan"))
+    if np.isfinite(lam5100) and lam5100 > 0:
+        r_blr_cm = 33.6 * 86400.0 * _C_LIGHT * (lam5100 / 1e44) ** 0.533
+    else:
+        r_blr_cm = 3.0e3 * r_s_cm
+    r_blr_cm = max(r_blr_cm, 8.0 * r_s_cm)
+    r_blr = max(r_blr_cm / r_s_cm, 120.0)
+    r_blr_in, r_blr_out = 0.25 * r_blr, 1.2 * r_blr
+    r_disk_out = max(350.0, r_blr_in)
+    half = 1.35 * r_blr_out
+    trace = _gr_trace_first_crossing(inclination_deg, px, half, 3.0, half)
+    geo = _gr_crossing_geometry(trace)
+    img = np.zeros((px, px, 3))
+    tex = _blr_cloud_texture(rng, r_blr_in, r_blr_out)
+    if geo["mask"].any():
+        r, az, g = geo["r"], geo["az"], geo["gfac"]
+        hue = np.full((r.size, 3), 0.5)
+        disp = np.zeros(r.size)
+        diskm = r <= r_disk_out
+        if diskm.any():
+            h, d, _s = _gr_disk_emission_rgb(r[diskm], g[diskm], 9000.0)
+            hue[diskm] = h
+            disp[diskm] = d
+        blrm = (r > r_disk_out) & (r <= r_blr_out)
+        if blrm.any():
+            cl = _sample_texture(tex, r[blrm], az[blrm], r_blr_in, r_blr_out)
+            t_cloud = np.clip(16000.0
+                              * (r_blr_in / np.maximum(r[blrm], 1.0)) ** 0.6,
+                              3200.0, 16000.0)
+            h, _lum = _temp_to_rgb(np.clip(t_cloud * g[blrm], 800.0, 40000.0))
+            hue[blrm] = h
+            disp[blrm] = np.log10(1.0 + 12.0 * cl * g[blrm] ** 3) / math.log10(61.0)
+        img[geo["mask"]] = np.clip(hue * disp[:, None], 0.0, 1.0)
+    img[trace["status"] == 2] = 0.0
+    stars = rng.random((px, px))
+    sky = (trace["status"] == 3) & (stars < 0.0015)
+    amp = 0.2 + 0.6 * rng.random((px, px))
+    tint = np.array([0.92, 0.95, 1.0])
+    img[sky] = np.clip(amp[sky, None] * tint[None, :], 0.0, 1.0)
+    info = {"r_blr": r_blr, "r_blr_in": r_blr_in, "r_blr_out": r_blr_out,
+            "r_disk_out": r_disk_out, "half": half, "b_crit": trace["b_crit"],
+            "r_blr_light_days": r_blr_cm / (_C_LIGHT * 86400.0)}
     return img, info
 
 
@@ -2969,20 +3089,86 @@ def _wide_field_canvas(context: dict, inclination_deg: float, px: int,
     return stretched, caption, assumed
 
 
+def _annotate_render(ax1, ax2, ax3, gr, wide, cap) -> None:
+    """Small feature labels for the *_labeled* art render."""
+    kw = dict(color="#e6ecf7", fontsize=7.0,
+              arrowprops=dict(arrowstyle="-", color="#8fa3c0", lw=0.7,
+                              shrinkA=0, shrinkB=2))
+
+    def af(ax, fx, fy):
+        return ax.transAxes.transform((fx, fy))
+
+    rr = gr["b_crit"] / gr["half"] * 0.5
+    bx, by = gr.get("bright_frac", (float("nan"), float("nan")))
+    ax1.annotate("black-hole shadow\n(b < 2.60 r_s)", xy=(0.5, 0.5),
+                 xytext=(0.66, 0.90), **kw)
+    ax1.annotate("photon ring", xy=(0.5 + 0.7 * rr, 0.5 + 0.7 * rr),
+                 xytext=(0.05, 0.88), **kw)
+    ax1.annotate("lensed far side of the disk\n(light bent around the hole)",
+                 xy=(0.5, 0.5 + 1.25 * rr), xytext=(0.55, 0.06), **kw)
+    if np.isfinite(bx):
+        ax1.annotate("approaching side\n(Doppler-boosted)",
+                     xy=(0.5 + 0.5 * bx, 0.5 + 0.5 * by),
+                     xytext=(0.02, 0.40), **kw)
+        ax1.annotate("receding side\n(Doppler-dimmed)",
+                     xy=(0.5 - 0.5 * bx, 0.5 - 0.5 * by),
+                     xytext=(0.70, 0.10), **kw)
+    ax1.annotate("ISCO inner edge\n(r = 3 r_s, beta = 0.5c)",
+                 xy=(0.5 - 0.5 * 3.5 / gr["half"], 0.5),
+                 xytext=(0.30, 0.92), **kw)
+
+    hb = wide["r_blr_out"] / wide["half"] * 0.5
+    hd = wide["r_disk_out"] / wide["half"] * 0.5
+    ax2.annotate("inner engine, shadow and photon ring:\n"
+                 "sub-pixel at this scale — see panel above",
+                 xy=(0.5, 0.5), xytext=(0.42, 0.90), **kw)
+    ax2.annotate("outer accretion disk\n(T ~ 10^3-10^4 K)",
+                 xy=(0.5 + hd, 0.5), xytext=(0.06, 0.55), **kw)
+    ax2.annotate(f"BLR clouds\n(r ~ {wide['r_blr_light_days']:.0f} light-days, "
+                 "Bentz 2009; lensed + Doppler shifted)",
+                 xy=(0.5 + 0.7 * hb, 0.5 + 0.7 * hb), xytext=(0.52, 0.10), **kw)
+    ax2.annotate("NLR, dusty torus and host galaxy are 30-1000x farther out\n"
+                 "(log-compressed in the panel below)",
+                 xy=(0.5 - 0.42, 0.5), xytext=(0.02, 0.90), **kw)
+
+    def wf_frac(r_over_scene):
+        return 0.94 * (r_over_scene) ** 0.35
+
+    f_torus = wf_frac(0.55)
+    f_nlr = wf_frac(0.82)
+    ax3.annotate("dusty torus (warm IR re-radiation)",
+                 xy=(0.5 + 0.5 * f_torus * math.cos(math.radians(215)),
+                     0.5 + 0.5 * f_torus * math.sin(math.radians(215))),
+                 xytext=(0.03, 0.10), **kw)
+    ax3.annotate("NLR cloudlets\n([O III] teal / H-alpha pink)",
+                 xy=(0.5 + 0.5 * f_nlr * math.cos(math.radians(35)),
+                     0.5 + 0.5 * f_nlr * math.sin(math.radians(35))),
+                 xytext=(0.60, 0.86), **kw)
+    ax3.annotate("BLR: too close-in at this scale\n(see middle panel)",
+                 xy=(0.5, 0.5), xytext=(0.03, 0.55), **kw)
+    if cap.get("bal"):
+        ax3.annotate("BAL wind (blueshifted,\nfrom trough width)",
+                     xy=(0.5, 0.5 + 0.10), xytext=(0.60, 0.10), **kw)
+    ax3.annotate("host-galaxy glow",
+                 xy=(0.88, 0.86), xytext=(0.62, 0.96), **kw)
+
+
 def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
                         inclination_deg: float = 65.0, px: int = 1000,
                         efficiency: float = 0.1, seed: int = 7) -> None:
-    """Render the quasar in two panels.
+    """Render the quasar in three panels, plus an annotated twin image.
 
-    Main panel: a true general-relativistic ray-trace of the inner accretion
-    disk (Schwarzschild null geodesics, Luminet 1979 method) — shadow, photon
-    ring, lensed far side, Doppler beaming and gravitational redshift all come
-    from the integration. Context panel: the stylized wide-field scene (BLR,
-    NLR, torus, host glow, BAL wind) at log-compressed scale.
+    Panel 1: GR ray-traced inner engine (shadow, photon ring, lensed far side).
+    Panel 2: the same ray-trace at BLR scale (disk + reverberation-mapped
+    cloud field). Panel 3: stylized kpc-scale environment (torus, NLR, host,
+    BAL wind) at log-compressed scale, where GR bending is negligible.
+    Writes <output>.png and <output>_labeled.png (with feature labels).
     """
     gr_px = int(np.clip(px, 260, 520))
     gr_img, gr = _gr_disk_image(context, inclination_deg, gr_px, efficiency,
                                 seed=seed)
+    wide_img, wide = _gr_wide_image(context, inclination_deg, gr_px,
+                                    efficiency, seed=seed)
     wf_px = int(np.clip(px // 2, 300, 640))
     wf_img, cap, assumed = _wide_field_canvas(context, inclination_deg,
                                               wf_px, efficiency, seed)
@@ -2998,62 +3184,70 @@ def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
             return "n/a"
         return f"{x:.{sig}g}"
 
-    fig = plt.figure(figsize=(10, 13.4), facecolor="#0b0d12")
-    ax1 = fig.add_axes([0.06, 0.585, 0.88, 0.385])
-    ax1.imshow(gr_img, origin="lower", interpolation="bilinear")
-    ax1.set_xticks([])
-    ax1.set_yticks([])
-    ax1.set_title("Inner engine — general-relativistic ray-traced accretion disk\n"
-                  "(Schwarzschild null geodesics, Luminet 1979 / James et al. 2015 method)",
-                  color="#c9d2e0", fontsize=9.5)
-    for spine in ax1.spines.values():
-        spine.set_color("#333a46")
+    def build(labeled: bool):
+        fig = plt.figure(figsize=(10, 15.6), facecolor="#0b0d12")
+        ax1 = fig.add_axes([0.10, 0.690, 0.80, 0.280])
+        ax1.imshow(gr_img, origin="lower", interpolation="bilinear")
+        ax1.set_title("Inner engine — GR ray-traced disk (Luminet 1979 / "
+                      "James et al. 2015 method)",
+                      color="#c9d2e0", fontsize=9)
+        ax2 = fig.add_axes([0.10, 0.395, 0.80, 0.280])
+        ax2.imshow(wide_img, origin="lower", interpolation="bilinear")
+        ax2.set_title("Disk + BLR at reverberation scale — same ray-trace, "
+                      "field width ~%.0f r_s" % (2 * wide["half"]),
+                      color="#c9d2e0", fontsize=9)
+        ax3 = fig.add_axes([0.10, 0.115, 0.80, 0.260])
+        ax3.imshow(wf_img, origin="lower", interpolation="bilinear")
+        ax3.set_title("kpc-scale environment — stylized, log-compressed, "
+                      "not to scale",
+                      color="#c9d2e0", fontsize=9)
+        for ax in (ax1, ax2, ax3):
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for spine in ax.spines.values():
+                spine.set_color("#333a46")
+        if labeled:
+            _annotate_render(ax1, ax2, ax3, gr, wide, cap)
+        caption_lines = [
+            f"OBJ_ID: {obj_id if obj_id is not None else 'unknown'}    "
+            f"z = {z:.4f}    lookback "
+            f"{Planck18.lookback_time(z).to_value('Gyr'):.2f} Gyr    "
+            f"i = {inclination_deg:.0f} deg",
+            f"M_BH = {fmt(m_solar)} M_sun   L_bol = {fmt(l_bol)} erg/s   "
+            f"Edd ratio = {fmt(context.get('edd_ratio', float('nan')))}   "
+            f"E(B-V) ~ {fmt(context.get('ebv', float('nan')), 2)} (SMC)   "
+            f"r_s = {fmt(rs_au, 3)} AU",
+            "Panels 1-2: geodesics d2u/dphi2 = -u + 1.5 r_s u^2 traced backward "
+            "from the camera; shadow b < 3*sqrt(3)/2 r_s and photon ring emerge",
+            "from the raytrace; I_obs ~ g^3 T(r)^4, g = Doppler x "
+            "sqrt(1 - r_s/r), g in [%.2f, %.2f] on the inner disk; hue = "
+            "blackbody at g*T(r), tonemapped (true disk peaks in EUV)"
+            % (gr["g_min"], gr["g_max"]),
+            f"Panel 2: BLR r ~ {wide['r_blr_light_days']:.0f} light-days "
+            f"(Bentz 2009); disk to r ~ {wide['r_disk_out']:.0f} r_s; cloud "
+            "field is procedural (seeded), shifted by the same g-folding",
+            f"Panel 3: T(ISCO) ~ {fmt(cap['t_isco'] / 1e3, 3)}e3 K; torus ~ "
+            f"{fmt(cap['r_torus_in'] / 3.0857e18, 2)} pc; eta = {efficiency}; "
+            f"{'BAL wind: width %.0f km/s' % cap['bal_width'] if cap['bal'] else 'no BAL-like trough detected'}",
+            "Hues: CIE 1931 blackbody colors -> sRGB; SMC reddening applied; "
+            "Schwarzschild (spin 0) and thin disk assumed.",
+        ]
+        if assumed:
+            caption_lines.insert(0, "assumed: " + "; ".join(assumed))
+        fig.text(0.5, 0.095, "\n".join(caption_lines), ha="center", va="top",
+                 fontsize=7.6, color="#c9d2e0", family="monospace")
+        fig.text(0.5, 0.008, "Euclid NISP quasar workbench — GR ray-traced "
+                 "rendering", ha="center", fontsize=8, color="#6b7688",
+                 style="italic")
+        return fig
 
-    ax2 = fig.add_axes([0.06, 0.175, 0.88, 0.325])
-    ax2.imshow(wf_img, origin="lower", interpolation="bilinear")
-    ax2.set_xticks([])
-    ax2.set_yticks([])
-    ax2.set_title("Wide-field context — BLR, NLR, dusty torus, host (stylized, "
-                  "log-compressed, not to scale)", color="#c9d2e0", fontsize=9.5)
-    for spine in ax2.spines.values():
-        spine.set_color("#333a46")
-
-    gr_lines = [
-        f"GR panel: geodesics d2u/dphi2 = -u + 1.5 r_s u^2 traced backward from the "
-        f"camera; disk r = {gr['r_in']:.0f}-{gr['r_out']:.0f} r_s;",
-        f"shadow b < {gr['b_crit']:.2f} r_s and photon ring emerge from the raytrace; "
-        f"I_obs ~ g^3 T(r)^4, g = Doppler x sqrt(1 - r_s/r), "
-        f"g in [{gr['g_min']:.2f}, {gr['g_max']:.2f}] (beaming asymmetry);",
-        f"T(r) Shakura-Sunyaev; hue = blackbody at g*T(r) tonemapped into the visual "
-        f"band (true disk peaks in EUV); r_s = {fmt(rs_au, 3)} AU for "
-        f"M_BH = {fmt(m_solar)} M_sun.",
-    ]
-    caption_lines = [
-        f"OBJ_ID: {obj_id if obj_id is not None else 'unknown'}    z = {z:.4f}    "
-        f"lookback {Planck18.lookback_time(z).to_value('Gyr'):.2f} Gyr    "
-        f"i = {inclination_deg:.0f} deg",
-        f"M_BH = {fmt(m_solar)} M_sun   L_bol = {fmt(l_bol)} erg/s   "
-        f"Edd ratio = {fmt(context.get('edd_ratio', float('nan')))}   "
-        f"E(B-V) ~ {fmt(context.get('ebv', float('nan')), 2)} (SMC)",
-        *gr_lines,
-        f"Context panel: T(ISCO) ~ {fmt(cap['t_isco'] / 1e3, 3)}e3 K; "
-        f"BLR ~ {fmt(cap['r_blr_cm'] / 1.496e13 / 86400.0, 3)} light-days (Bentz 2009); "
-        f"torus ~ {fmt(cap['r_torus_in'] / 3.0857e18, 2)} pc; "
-        f"efficiency eta = {efficiency}",
-        ("BAL wind: width %.0f km/s" % cap["bal_width"]) if cap["bal"]
-        else "no BAL-like trough detected",
-        "Hues: CIE 1931 blackbody colors -> sRGB; SMC reddening applied; "
-        "log-stretched artistic rendition, not to scale.",
-    ]
-    if assumed:
-        caption_lines.insert(0, "assumed: " + "; ".join(assumed))
-    fig.text(0.5, 0.155, "\n".join(caption_lines), ha="center", va="top",
-             fontsize=8.2, color="#c9d2e0", family="monospace")
-    fig.text(0.5, 0.015, "Euclid NISP quasar workbench — GR ray-traced rendering",
-             ha="center", fontsize=8, color="#6b7688", style="italic")
-    fig.savefig(output_path, dpi=150, facecolor=fig.get_facecolor())
-    plt.close(fig)
-
+    build(labeled=False).savefig(output_path, dpi=150,
+                                 facecolor="#0b0d12")
+    plt.close("all")
+    labeled_path = output_path.with_name(output_path.stem + "_labeled.png")
+    build(labeled=True).savefig(labeled_path, dpi=150, facecolor="#0b0d12")
+    plt.close("all")
+    print(f"Artistic renditions written to {output_path} and {labeled_path}")
 
 
 def _write_csv(path: Path, rows: list[dict]) -> None:
@@ -3330,6 +3524,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Download and render a real image cutout of the target from the "
                              "archive (VIS mosaic by default; needs coordinates from the file "
                              "header or archive metadata)")
+    parser.add_argument("--cutout-ra", type=float, default=None,
+                        help="Override the cutout center RA (deg), e.g. to center "
+                             "on a known target such as a lens galaxy instead of "
+                             "the spectrum source.")
+    parser.add_argument("--cutout-dec", type=float, default=None,
+                        help="Override the cutout center Dec (deg); see --cutout-ra.")
     parser.add_argument("--cutout-size", type=float, default=12.0,
                         help="Cutout radius in arcseconds (default 12)")
     parser.add_argument("--cutout-instrument", default="VIS",
@@ -3458,6 +3658,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.vis_cutout:
         target = specs[0]
         label = str(target.obj_id) if target.obj_id is not None else Path(target.source_file).name
+        if args.cutout_ra is not None and args.cutout_dec is not None:
+            target.ra, target.dec = float(args.cutout_ra), float(args.cutout_dec)
+            label += f" (centered on RA={target.ra:.5f} Dec={target.dec:+.5f})"
         cutout_png = run_image_cutout(target, output_dir, args.release,
                                       args.cutout_size, args.cutout_instrument, label)
 
@@ -3594,7 +3797,6 @@ def main(argv: list[str] | None = None) -> int:
             render_quasar_scene(context, art_path, specs[0].obj_id,
                                 inclination_deg=args.inclination, px=args.render_px,
                                 efficiency=args.efficiency)
-            print(f"\nArtistic rendition written to {art_path}")
 
     try:
         make_plots(specs, output_dir, args.z, peaks_by_spec)
@@ -3615,6 +3817,7 @@ def main(argv: list[str] | None = None) -> int:
         print("  quasar_derived_properties.csv")
     if args.art:
         print("  quasar_artistic_render.png")
+        print("  quasar_artistic_render_labeled.png (annotated)")
     if cutout_png is not None:
         print(f"  {cutout_png.name} (+ {cutout_png.with_suffix('.fits').name})", flush=True)
     print("  candidate_peaks.csv")

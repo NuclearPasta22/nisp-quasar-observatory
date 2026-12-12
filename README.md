@@ -81,18 +81,45 @@ python nisp_quasar_workbench.py spectrum.fits.gz --obj-id 123456789 --z 2.31 --a
     --inclination 65 --render-px 1000 --efficiency 0.1
 ```
 
-Renders `quasar_artistic_render.png`: a physically-motivated view of the quasar system built from the derived properties.
+Renders **two images**: `quasar_artistic_render.png` and
+`quasar_artistic_render_labeled.png` — the same three panels with small
+feature labels and leader lines (shadow, photon ring, lensed far side,
+Doppler sides, ISCO, BLR clouds, outer disk, torus, NLR, BAL wind, host).
 
-- **Accretion disk** — Shakura–Sunyaev temperature profile \(T(r)=[3GM\dot M/(8\pi\sigma r^3)]^{1/4}\) with \(\dot M=L_{\rm bol}/(\eta c^2)\); colors are true blackbody colors computed through the CIE 1931 2-deg color-matching functions into linear sRGB. The inner disk of a supermassive quasar peaks in the EUV, so it correctly renders blue-white while the optical light comes from cooler outer radii (orange → deep red).
-- **Relativistic beaming** — orbital speed \(\beta=\sqrt{r_s/2r}\), Doppler factor \((1+\beta\sin i)^3\) applied to the log-compressed brightness, producing the classic one-sided asymmetry.
-- **Black-hole shadow and photon ring hint** at \(r<2.6\,r_s\).
-- **BLR clouds** — sized by the reverberation scaling of Bentz et al. 2009, ionization-graded from blue-white (high ionization, inner) to yellow-white (outer).
-- **NLR cloudlets** in [O III]-teal and Hα-pink beyond the torus.
-- **Dusty torus** — inner radius from a Barvainis-type \(1.3 (L_{\rm bol}/10^{45})^{1/2}\) pc scaling, warm brown.
-- **BAL wind cone** — translucent blueshifted streaks drawn only when a BAL-like trough is detected, with the cone speed scaled to the measured trough width.
-- **Host-galaxy glow**, and the estimated **SMC reddening** applied per color channel (460/540/620 nm) before display.
+**Panel 1 — GR ray-traced inner engine.** Backward null-geodesic ray-tracing
+in the Schwarzschild metric (\(u''=-u+\tfrac{3}{2}r_s u^2\), RK4; the method
+of Luminet 1979 and James et al. 2015): an emergent black-hole shadow at
+\(b<2.60\,r_s\), a photon ring, the lensed far side of the disk arcing above
+the shadow, Doppler beaming and gravitational redshift folded into the
+observed intensity (\(I_{\rm obs}\propto g^3 T(r)^4\)). Disk colors are true
+blackbody colors computed through the CIE 1931 2-deg color-matching
+functions; the Shakura–Sunyaev profile \(T(r)=[3GM\dot M/(8\pi\sigma r^3)]^{1/4}\)
+with \(\dot M=L_{\rm bol}/(\eta c^2)\) sets the temperature, so a supermassive
+quasar's inner disk renders blue-white with the optical light from cooler
+outer radii.
 
-The caption panel reports the derived \(M_{\rm BH}\), \(L_{\rm bol}\), Eddington ratio, \(E(B-V)\), \(T(\rm ISCO)\), BLR radius, torus radius, and BAL status. The image is log-stretched and **not to scale** — it is an informed visualization, not a simulation.
+**Panel 2 — the same ray-trace at reverberation scale.** The field widens to
+the broad-line region radius from the Bentz et al. 2009 scaling
+\(r_{\rm BLR}=33.6(\lambda L_{5100}/10^{44})^{0.533}\) light-days. The disk
+fades redward to its outer edge and beyond it a seeded procedural cloud field
+is lensed and Doppler-shifted by the same \(g\)-folding, ionization-graded
+from blue-white (inner, high ionization) to warm (outer). At this scale the
+shadow is sub-pixel; the panel shows where reverberation mapping actually
+probes.
+
+**Panel 3 — stylized kpc-scale environment.** NLR cloudlets in [O III]-teal
+and Hα-pink, a dusty torus (Barvainis-type \(1.3 (L_{\rm bol}/10^{45})^{1/2}\)
+pc inner radius, warm brown), a BAL wind cone drawn only when a BAL-like
+trough is detected (speed scaled to the trough width), host-galaxy glow, and
+the estimated SMC reddening applied per color channel before display. GR
+bending is negligible at these radii, so this panel stays illustrative and is
+labeled as such.
+
+The caption reports the derived \(M_{\rm BH}\), \(L_{\rm bol}\), Eddington
+ratio, \(E(B-V)\), \(T(\rm ISCO)\), BLR radius, torus radius, and BAL status.
+Honest limits: Schwarzschild (spin 0) metric, BLR clouds procedural and
+plane-projected, panel 3 not to scale — an informed visualization built on a
+real geodesic integrator, not a simulation.
 
 ## Template matching (`--match-templates`)
 
@@ -252,6 +279,15 @@ scope here; the suggested workflow is to run `--lens-screen`/`--lens-pairs` on
 spectra of ECLIPSE or DR1-pair candidates to measure or reject deflector
 redshifts spectroscopically.
 
+**Real-data demonstration — NGC 6505 (Altieri's lens).**
+[examples/03_strong_lens/](examples/03_strong_lens/) carries real Euclid data
+of the first strong lens found by Euclid (O'Riordan et al. 2025, A&A 694,
+A145): a DR1 VIS cutout in which the complete Einstein ring is visible, plus
+a Q1 NISP spectrum of a group member ~24" from the nucleus whose template
+match returns z≈0.040, consistent with the published lens redshift z=0.0424.
+Use `--cutout-ra`/`--cutout-dec` to center a cutout on the lens galaxy itself
+rather than the spectrum source.
+
 ```bash
 # single-object absorber screen (after template matching gives the source z)
 python nisp_quasar_workbench.py tile.fits --obj-id <ID> --match-templates --lens-screen
@@ -321,8 +357,10 @@ python nisp_quasar_workbench.py spectrum.fits --obj-id <ID> --z 1.495 \
 
 The cutout needs coordinates: they come from the file's META HDU, from archive
 fetch metadata (`--fetch-obj-ids`), or are looked up from `--obj-id` via TAP.
-If no mosaic in the release covers the position, the pipeline says so and
-continues with the spectroscopic analysis.
+`--cutout-ra`/`--cutout-dec` override the center — e.g. to image a known
+lens galaxy pointed at by a nearby spectrum. If no mosaic in the release
+covers the position, the pipeline says so and continues with the
+spectroscopic analysis.
 
 ### Lens screening grounding
 

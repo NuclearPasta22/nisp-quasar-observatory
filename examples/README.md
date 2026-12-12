@@ -108,6 +108,41 @@ strategy is validated by the Q1 strong-lens spectroscopy programme
 (arXiv 2604.02726): NISP slitless spectra characterised ~80% of the 579 Q1
 strong-lens candidates.
 
+### Real-lens demo: NGC 6505 — Altieri's lens (REAL archive data)
+
+`03_strong_lens/` also carries real Euclid data of the first strong lens ever
+found by Euclid: the complete Einstein ring around the elliptical galaxy
+**NGC 6505** (z=0.0424, source at z=0.4058; O'Riordan et al. 2025,
+A&A 694, A145 / arXiv 2502.06505 — nicknamed "Altieri's lens" after the
+Euclid archive scientist who spotted it).
+
+| File | What it is |
+|---|---|
+| `real_lens_NGC6505_VIS.png` | Real **DR1 VIS** cutout, 60″ field, centered on the galaxy (asinh stretch, target marker, scale bar) |
+| `real_lens_NGC6505_ring_zoom.png` | ~22″ zoom of the same DR1 mosaic — the faint curved **Einstein ring** around the core is visible |
+| `real_lens_NGC6505_VIS.fits` | The raw cutout pixels (FITS) for your own stretch |
+| `real_lens_group_spectrum_2677813028655307424_RGS.fits` | Real **Q1 NISP RGS** spectrum of a source ~24″ from the nucleus |
+| `real_lens_group_spectrum_template_matches.csv` + `*_01_observed.png` + `*_06_template_match.png` | Its workbench analysis: best quasar template at **z≈0.040**, consistent with the published lens redshift z=0.0424 (the Q1 catalogue sources near the nucleus are group members at the lens redshift) |
+
+Reproduce the image from any of the committed spectra (the `--cutout-ra/dec`
+overrides center the cutout on the lens galaxy instead of the spectrum
+source):
+
+```bash
+python nisp_quasar_workbench.py \
+    examples/03_strong_lens/real_lens_group_spectrum_2677813028655307424_RGS.fits \
+    --obj-id 2677813028655307424 --release q1 \
+    --vis-cutout --cutout-ra 267.7903 --cutout-dec 65.52526 --cutout-size 30
+```
+
+This downloads a real Euclid VIS mosaic cutout (tile 102158889, covered by
+both Q1 and DR1) from the ESA archive and renders it. The committed PNGs
+above were rendered from the DR1 mosaic (`--release dr1`); with the spectrum's
+own release the Q1 mosaic is fetched instead — same scene, different pipeline
+version. Try the same on other classic lenses
+(RX J1131-1231, HE 0435-1223, SDSS J1004+4112, ...) with
+`--cutout-ra/--cutout-dec`; coverage depends on the release footprint.
+
 ---
 
 ## Reproducing from scratch

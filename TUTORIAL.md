@@ -128,7 +128,8 @@ it writes are numbered so they read like a story:
 | `02_snr_quality.png` | How trustworthy the data is, bin by bin. Where this dips, the instrument was struggling, and the tool ignores those parts |
 | `06_template_match.png` | The classification "report card": how well a known quasar template fits compared with star templates, at every possible redshift |
 | `vis_cutout.png` | An actual photograph of your quasar taken by Euclid's visible-light camera |
-| `quasar_artistic_render.png` | A physically ray-traced view of the quasar: the top panel traces real light rays through curved spacetime around the black hole (the black shadow, the bent-over far side of the disk and the Doppler-bright side all come from Einstein's equations, not from painting), the bottom panel shows the surrounding clouds and host |
+| `quasar_artistic_render.png` | A physically ray-traced view of the quasar in three panels: the top panel traces real light rays through curved spacetime around the black hole (the black shadow, the photon ring, the bent-over far side of the disk and the Doppler-bright side all come from Einstein's equations, not from painting); the middle panel zooms out to the broad-line region, where clouds orbit outside the disk at the radius measured by reverberation mapping; the bottom panel shows the torus, narrow-line region and host galaxy in a stylized wide view |
+| `quasar_artistic_render_labeled.png` | The same picture with small labels and leader lines naming each feature — shadow, photon ring, Doppler sides, BLR clouds, torus, and so on. Start here if the plain render looks like abstract art |
 | `emission_line_measurements.csv` | The measured fingerprint lines: how bright, how wide, which element |
 | `line_redshift_consistency.csv` | A cross-check: each line voted on the redshift *independently*. If they disagree wildly, be suspicious |
 | `quasar_derived_properties.csv` | The headline physics: black-hole mass, accretion rate, dust, bolometric luminosity |
@@ -196,6 +197,7 @@ python nisp_quasar_workbench.py spectrum.fits \
 | `--match-templates` | Classify quasar vs star, find the best redshift by matching templates | Almost always; this is the main engine |
 | `--vis-cutout` | Download and render a real Euclid image of the target | You want to *see* it, or check morphology |
 | `--cutout-size <arcsec>` | Size of the image square (default 12″) | Make it bigger to see the neighbourhood |
+| `--cutout-ra <deg>` / `--cutout-dec <deg>` | Center the image on coordinates you choose instead of the spectrum source | Looking at a nearby known object, e.g. a lens galaxy |
 | `--art` | Draw the artistic rendition | Requires `--z`; the reward at the end |
 | `--fetch-obj-ids FILE` | Download spectra for the IDs in FILE from the ESA archive | You have IDs but no files |
 | `--dr1-cone RA DEC R` | Find every source with a spectrum inside a circle (RA, Dec in degrees, radius in arcmin) | You want to explore a patch of sky |
