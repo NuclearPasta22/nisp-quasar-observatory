@@ -879,6 +879,9 @@ def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 9.
                     f"is close to the best fit (chi2_red={curve[i]:.2f} vs "
                     f"{q['chi2_reduced']:.2f}); inspect before trusting either redshift")
 
+    all_sig = np.concatenate([p[2] for p in prepared])
+    positive = all_sig[all_sig > 0]
+    median_snr = float(np.median(1.0 / positive)) if positive.size else float("nan")
     summary = {
         "classification": classification,
         "delta_chi2_reduced": delta,
@@ -890,6 +893,7 @@ def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 9.
         "alternative_redshifts": alternatives,
         "n_bins": n_good_total,
         "n_spectra": len(prepared),
+        "median_snr": median_snr,
     }
     return rows, summary
 
@@ -913,6 +917,28 @@ def print_template_match_summary(summary: dict) -> None:
               f"(>= +5 favours QUASAR, <= -5 favours STAR)")
     print(f"  classification: {summary['classification']}  "
           f"({summary['n_bins']} good bins in {summary['n_spectra']} spectrum(s))")
+    median_snr = summary.get("median_snr", float("nan"))
+    if np.isfinite(median_snr):
+        print(f"  median per-bin S/N = {median_snr:.2f}", end="")
+        if median_snr < 5.0:
+            print("  (< ~5: secure quasar identifications decline sharply at this "
+                  "depth, Fu et al. 2026)")
+        else:
+            print()
+    if q is not None:
+        zq = q["redshift"]
+        if 0.89 <= zq <= 1.83:
+            print("  NOTE: H alpha falls inside the NISP red-grism window at this z; "
+                  "redshifts here are the most robust (Fu et al. 2026; Lusso et al. 2024)")
+        elif 1.83 < zq < 6.9:
+            print("  CAUTION: no strong emission line falls in the red grism at this z "
+                  "(H alpha out of range); the match is continuum-driven - the Q1 SPE "
+                  "team advises caution for red-grism data outside the H alpha window")
+        elif zq >= 6.9:
+            print("  NOTE: at this z the match relies on the Ly-alpha/Lyman-break region; "
+                  "the principal contaminants are MLT dwarfs and z~1-2 elliptical galaxies "
+                  "(Euclid preparation V), so confirm with NIR colours before claiming "
+                  "a high-redshift quasar")
     for warning in summary.get("warnings", ()):
         print(f"  WARNING: {warning}")
     if summary.get("alternative_redshifts"):
@@ -1138,6 +1164,143 @@ def _apply_fetch_metadata(spec: Spectrum, obj_id: int | None,
         if spec.dec is None:
             spec.dec = meta.get("dec")
 
+
+def find_covering_mosaic(ra_deg: float, dec_deg: float, release: str = "dr1",
+                         instrument: str = "VIS") -> dict | None:
+    """Find an <release>.mosaic_product image whose footprint covers the position."""
+    adql = (f"SELECT TOP 5 file_name, file_path, filter_name, instrument_name "
+            f"FROM {release}.mosaic_product "
+            f"WHERE instrument_name='{instrument}' "
+            f"AND INTERSECTS(CIRCLE({float(ra_deg)!r}, {float(dec_deg)!r}, 0.05), fov)=1")
+    rows = _tap_sync_csv(adql)
+    return rows[0] if rows else None
+
+
+def fetch_image_cutout(ra_deg: float, dec_deg: float, radius_arcsec: float,
+                       mosaic: dict, collection: str, out_fits: Path) -> Path:
+    """Download a SIA-style cutout from the archive cutout service as plain FITS."""
+    params = {
+        "filepath": f"{mosaic['file_path']}/{mosaic['file_name']}",
+        "collection": collection,
+        "POS": f"CIRCLE,{float(ra_deg)!r},{float(dec_deg)!r},{radius_arcsec / 3600.0!r}",
+    }
+    url = f"{EUCLID_ARCHIVE_URL}/sas-cutout/cutout?" + urllib.parse.urlencode(params)
+    try:
+        with urllib.request.urlopen(url, timeout=300) as resp:
+            payload = resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(300).decode(errors="replace")
+        raise RuntimeError(f"cutout service failed (HTTP {exc.code}): {detail[:200]}") from exc
+    if payload[:6] == b"PK\x03\x04":
+        raise RuntimeError("cutout service returned a zip; expected a plain FITS cutout")
+    if payload[:6] != b"SIMPLE":
+        raise RuntimeError(f"cutout service returned non-FITS content ({payload[:20]!r})")
+    out_fits.write_bytes(payload)
+    return out_fits
+
+
+def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
+                        out_png: Path, label: str, collection: str = "VIS") -> None:
+    """Render a FITS cutout as a PNG with an asinh stretch, target marker and scale bar."""
+    from astropy.wcs import WCS
+    with fits.open(fits_path) as hdul:
+        hdu = next((h for h in hdul if h.data is not None and getattr(h.data, "ndim", 0) == 2), None)
+        if hdu is None:
+            raise RuntimeError("cutout FITS contains no 2-D image HDU")
+        data = np.asarray(hdu.data, dtype=float)
+        header = hdu.header.copy()
+    finite = np.isfinite(data)
+    if finite.sum() < 10:
+        raise RuntimeError("cutout image is empty (no finite pixels at this position)")
+    vmin, vmax = np.nanpercentile(data[finite], [1.0, 99.5])
+    if not np.isfinite(vmin) or vmax <= vmin:
+        vmin, vmax = float(np.nanmin(data)), float(np.nanmax(data))
+    if vmax <= vmin:
+        raise RuntimeError("cutout image has no usable contrast")
+    stretched = np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None))
+
+    fig, ax = plt.subplots(figsize=(6.4, 6.4))
+    im = ax.imshow(stretched, origin="lower", cmap="gray", aspect="equal")
+    wcs = WCS(header)
+    pix_scale = None
+    for key in ("CD1_1", "CDELT1"):
+        val = header.get(key)
+        if val:
+            pix_scale = abs(float(val)) * 3600.0
+            break
+    try:
+        px, py = wcs.world_to_pixel(SkyCoord(ra_deg, dec_deg, unit="deg"))
+        if np.isfinite(px) and np.isfinite(py):
+            ax.plot(px, py, marker="o", markersize=14, markerfacecolor="none",
+                    markeredgecolor="#33ff88", markeredgewidth=1.4)
+            ax.plot([px], [py], marker="+", color="#33ff88", markersize=6, markeredgewidth=1.2)
+    except Exception as exc:
+        print(f"WARNING: could not overlay target position: {exc}", file=sys.stderr)
+    if pix_scale and pix_scale > 0:
+        bar_arcsec = 2.0
+        bar_pix = bar_arcsec / pix_scale
+        x0 = 0.08 * data.shape[1]
+        y0 = 0.08 * data.shape[0]
+        ax.plot([x0, x0 + bar_pix], [y0, y0], color="white", lw=2.0)
+        ax.text(x0 + bar_pix / 2.0, y0 + 0.02 * data.shape[0], f"{bar_arcsec:.0f}\u2033",
+                color="white", ha="center", va="bottom", fontsize=10)
+        ax.text(0.98, 0.04, f"{pix_scale:.2f}\u2033/px", color="white", ha="right", va="bottom",
+                fontsize=8, transform=ax.transAxes)
+    ax.set_title(f"{collection} cutout \u2014 {label}\n"
+                 f"RA={ra_deg:.6f}\u00b0 Dec={dec_deg:+.6f}\u00b0 (asinh stretch)", fontsize=9)
+    ax.set_xlabel("x [px]")
+    ax.set_ylabel("y [px]")
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="arcsinh(flux)")
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=150)
+    plt.close(fig)
+
+
+def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
+                     size_arcsec: float, instrument: str, obj_label: str) -> Path | None:
+    """End-to-end: find the mosaic, fetch the cutout, render the PNG.
+
+    Returns the PNG path, or None with a printed reason when no image covers
+    the position (spectroscopy can exist without imaging coverage in a release).
+    """
+    if spec.ra is None or spec.dec is None:
+        if spec.obj_id is not None:
+            try:
+                meta = dr1_source_coords([spec.obj_id], release=release).get(spec.obj_id)
+                if meta and meta.get("ra") is not None:
+                    spec.ra, spec.dec = meta["ra"], meta["dec"]
+                    print(f"  coordinates resolved from the archive: "
+                          f"RA={spec.ra:.6f} Dec={spec.dec:+.6f}")
+            except RuntimeError as exc:
+                print(f"  WARNING: coordinate lookup failed: {exc}", file=sys.stderr)
+        if spec.ra is None or spec.dec is None:
+            print("WARNING: --vis-cutout needs coordinates; none found in the file header "
+                  "or the archive. Re-run with --obj-id (or --fetch-obj-ids) so the position "
+                  "can be resolved, or use a file with RA/DEC in its META HDU.", file=sys.stderr)
+            return None
+    print(f"\nImage cutout ({instrument}, {size_arcsec:.0f}\u2033 around "
+          f"RA={spec.ra:.6f} Dec={spec.dec:+.6f}):")
+    print("  searching the archive for a covering mosaic...")
+    try:
+        mosaic = find_covering_mosaic(spec.ra, spec.dec, release=release, instrument=instrument)
+    except RuntimeError as exc:
+        print(f"  WARNING: mosaic lookup failed: {exc}", file=sys.stderr)
+        return None
+    if mosaic is None:
+        print(f"  WARNING: no {instrument} mosaic in release '{release}' covers this position; "
+              f"the spectrum has no co-registered published image there.", file=sys.stderr)
+        return None
+    print(f"  mosaic: {mosaic['file_name']}")
+    out_fits = output_dir / f"vis_cutout.fits" if instrument == "VIS" else output_dir / f"{instrument.lower()}_cutout.fits"
+    out_png = output_dir / f"vis_cutout.png" if instrument == "VIS" else output_dir / f"{instrument.lower()}_cutout.png"
+    try:
+        fetch_image_cutout(spec.ra, spec.dec, size_arcsec, mosaic, instrument, out_fits)
+        render_image_cutout(out_fits, spec.ra, spec.dec, out_png, obj_label, collection=instrument)
+    except (RuntimeError, OSError) as exc:
+        print(f"  WARNING: cutout retrieval/render failed: {exc}", file=sys.stderr)
+        return None
+    print(f"  cutout written: {out_png.name} (+ {out_fits.name})")
+    return out_png
 
 def run_batch_verification(args, output_dir: Path) -> int:
     """Batch mode: classify every listed OBJ_ID and report quasar recovery
@@ -1751,6 +1914,76 @@ def fit_emission_lines(specs: list[Spectrum], z: float, dl_cm: float,
                 "notes": note,
             })
     return measurements
+
+
+def print_line_redshift_consistency(specs: list[Spectrum], z: float,
+                                    resolving_power: float = 600.0,
+                                    window_kms: float = 2500.0,
+                                    flag_kms: float = 2000.0) -> list[dict]:
+    """Independent per-line redshift check that does not reuse the fitted center.
+
+    For each strong emission line, the flux-weighted centroid of the local
+    excess above a median-filter continuum inside a +-window_kms/2 velocity
+    window gives an implied redshift. A template alias or a misidentified line
+    shows up as a large offset between the implied line redshift and the fitted
+    redshift. Returns rows so the caller can persist them.
+    """
+    rows: list[dict] = []
+    for spec in specs:
+        good = _valid_with_uncertainty(spec)
+        x = spec.wavelength
+        y = spec.flux
+        if good.sum() < 20:
+            continue
+        cont = median_filter(np.where(good, y, np.nan), size=51, mode="nearest")
+        cont = np.where(np.isfinite(cont), cont, np.nanmedian(cont))
+        excess = np.where(good, y - cont, np.nan)
+        for label, rest_wave, _note in LINE_LIST:
+            center = rest_wave * (1.0 + z)
+            half = center * window_kms / C_KMS / 2.0
+            in_win = good & (np.abs(x - center) <= half)
+            if in_win.sum() < 5:
+                continue
+            w = x[in_win]
+            e_ex = excess[in_win]
+            finite = np.isfinite(e_ex) & (e_ex > 0)
+            if finite.sum() < 3:
+                continue
+            w = w[finite]
+            e_ex = e_ex[finite]
+            centroid = float(np.sum(w * e_ex) / np.sum(e_ex))
+            if not np.isfinite(centroid) or centroid <= 0:
+                continue
+            z_line = centroid / rest_wave - 1.0
+            dv = C_KMS * (z_line - z) / (1.0 + z)
+            noise = float(np.nanmedian(spec.error[in_win][np.isfinite(spec.error[in_win])])) \
+                if np.any(np.isfinite(spec.error[in_win])) else np.nan
+            snr = float(np.nanmax(e_ex)) / noise if (np.isfinite(noise) and noise > 0) else np.nan
+            rows.append({
+                "source": spec.label, "line": label, "rest_wavelength_A": rest_wave,
+                "centroid_observed_A": centroid, "implied_redshift": z_line,
+                "delta_v_km_s": dv, "peak_excess_snr": snr,
+                "flag": "INCONSISTENT" if abs(dv) > flag_kms else "ok",
+            })
+    if rows:
+        print("\nLine-based redshift consistency (independent centroids vs fitted z):")
+        n_flagged = 0
+        for r in rows:
+            mark = "  <-- INCONSISTENT" if r["flag"] == "INCONSISTENT" else ""
+            snr_txt = f"{r['peak_excess_snr']:.1f}" if np.isfinite(r["peak_excess_snr"]) else "--"
+            print(f"  {r['source']} | {r['line']:<18s} "
+                  f"z_line={r['implied_redshift']:.4f}  dv={r['delta_v_km_s']:+8.0f} km/s  "
+                  f"peak S/N={snr_txt}{mark}")
+            if r["flag"] == "INCONSISTENT":
+                n_flagged += 1
+        if n_flagged:
+            print(f"  {n_flagged} line(s) deviate by more than {flag_kms:.0f} km/s from the "
+                  f"fitted redshift; a mismatched strong line can mean a template alias or a "
+                  f"misidentified feature - re-check the redshift before quoting it.")
+        else:
+            print(f"  all detected lines agree with the fitted z to within {flag_kms:.0f} km/s; "
+                  f"independent support for the redshift.")
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -2903,6 +3136,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fetch-max", type=int, default=100,
                         help="Maximum number of spectra downloaded in one run (default 100; "
                              "be considerate of the shared archive service)")
+    parser.add_argument("--vis-cutout", action="store_true",
+                        help="Download and render a real image cutout of the target from the "
+                             "archive (VIS mosaic by default; needs coordinates from the file "
+                             "header or archive metadata)")
+    parser.add_argument("--cutout-size", type=float, default=12.0,
+                        help="Cutout radius in arcseconds (default 12)")
+    parser.add_argument("--cutout-instrument", default="VIS",
+                        choices=["VIS", "NISP"],
+                        help="Instrument for the cutout image (default VIS)")
     parser.add_argument("--out", default="nisp_quasar_output", help="Output directory")
     args = parser.parse_args(argv)
 
@@ -3022,6 +3264,13 @@ def main(argv: list[str] | None = None) -> int:
         if len(ids) > 1:
             parser.error(f"Input files resolved to different OBJ_IDs: {sorted(ids)}")
 
+    cutout_png = None
+    if args.vis_cutout:
+        target = specs[0]
+        label = str(target.obj_id) if target.obj_id is not None else Path(target.source_file).name
+        cutout_png = run_image_cutout(target, output_dir, args.release,
+                                      args.cutout_size, args.cutout_instrument, label)
+
     peaks_by_spec = []
     all_peaks = []
     for spec in specs:
@@ -3128,6 +3377,14 @@ def main(argv: list[str] | None = None) -> int:
             print("\nNo expected line had enough valid bins for a fit at the supplied redshift.")
 
         try:
+            consistency_rows = print_line_redshift_consistency(specs, args.z,
+                                                               resolving_power=args.resolving_power)
+            if consistency_rows:
+                _write_csv(output_dir / "line_redshift_consistency.csv", consistency_rows)
+        except Exception as exc:
+            print(f"WARNING: line-consistency check failed: {exc}", file=sys.stderr)
+
+        try:
             derived_rows, context = derive_physical_properties(
                 specs, args.z, lines, peaks_by_spec,
                 resolving_power=args.resolving_power
@@ -3163,10 +3420,13 @@ def main(argv: list[str] | None = None) -> int:
         print("  03_rest_frame_luminosity.png")
         print("  04_lambda_Llambda.png")
         print("  emission_line_measurements.csv")
+        print("  line_redshift_consistency.csv")
         print("  05_derived_diagnostics.png")
         print("  quasar_derived_properties.csv")
     if args.art:
         print("  quasar_artistic_render.png")
+    if cutout_png is not None:
+        print(f"  {cutout_png.name} (+ {cutout_png.with_suffix('.fits').name})", flush=True)
     print("  candidate_peaks.csv")
     if args.auto_z:
         print("  redshift_candidates.csv")

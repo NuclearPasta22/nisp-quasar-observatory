@@ -19,11 +19,11 @@ python nisp_quasar_workbench.py EUC_SIR_W-COMBSPEC_...fits.gz \
     --obj-id 123456789
 ```
 
-Add a spectroscopic redshift to create rest-frame luminosity plots and fit expected emission features:
+Add a spectroscopic redshift to create rest-frame luminosity plots, fit expected emission features, run the independent line-redshift check, and (with `--vis-cutout`) render a real archive image of the target:
 
 ```bash
 python nisp_quasar_workbench.py EUC_SIR_W-COMBSPEC_...fits.gz \
-    --obj-id 123456789 --z 2.31
+    --obj-id 123456789 --z 2.31 --vis-cutout
 ```
 
 Analyse blue- and red-grism products for the same object together:
@@ -56,6 +56,8 @@ python nisp_quasar_workbench.py spectrum.fits --hdu 1 --z 1.24
 - `04_lambda_Llambda.png` — a dedicated \(\log_{10}(\lambda L_\lambda)\) view.
 - `candidate_peaks.csv` — positive peaks in the continuum-subtracted spectrum.
 - `emission_line_measurements.csv` — Gaussian line fits, line fluxes, approximate intrinsic FWHM, rest-frame equivalent widths, and line luminosities (only when `--z` is supplied).
+- `line_redshift_consistency.csv` — independent per-line redshift centroids vs the fitted redshift, with INCONSISTENT flags beyond 2000 km/s (only when `--z` is supplied).
+- `vis_cutout.png` / `vis_cutout.fits` — real image cutout of the target from the archive (with `--vis-cutout`; NISP variant named `nisp_cutout.*`).
 - `redshift_candidates.csv` — rough line-pattern scan candidates (only with `--auto-z`).
 - `spectrum_bins.csv` — the flux, uncertainty, variance, mask, quality, and dither count per wavelength bin; also rest wavelength and luminosity columns when `--z` is supplied.
 
@@ -257,6 +259,78 @@ python nisp_quasar_workbench.py tile.fits --obj-id <ID> --match-templates --lens
 # batch close-quasar-pair search across tiles
 python nisp_quasar_workbench.py tile1.fits tile2.fits --lens-pairs
 ```
+
+## Science grounding & confidence
+
+The confidence features are not ad-hoc: each one is tied to a published result
+about how Euclid spectroscopy actually behaves.
+
+### Literature-mapped confidence notes (`--match-templates`)
+
+The template-match summary prints a median per-bin S/N and a redshift-window
+note grounded in the current literature:
+
+- **0.89 < z < 1.83 - most robust.** H alpha falls inside the NISP red-grism
+  window and, per Fu et al. 2026 (A&A 711, A285) following Lusso et al. 2024,
+  redshifts here are secure when F(H alpha) > 2e-16 erg/s/cm2.
+- **1.83 < z < 6.9 - continuum-driven.** No strong emission line falls in the
+  red grism (the Q1 SPE characteristics paper, Copin/Le Brun, aa54607-25,
+  explicitly advises caution for non-cosmology science here); the match rests
+  on continuum shape and weaker lines. Treat as a candidate, not a measurement.
+- **z >= 6.9 - contaminant regime.** The match relies on Ly alpha and the
+  Lyman break; the principal contaminants are MLT dwarfs and z ~ 1-2 elliptical
+  galaxies (Euclid preparation V, Scaramella et al.), so confirm with NIR
+  colours before claiming a high-redshift quasar.
+- **median S/N < ~5 - depth caution.** At the Q1/DR1 spectroscopic depth
+  (J_E <~ 21.5, H_E <~ 21.3, Fu et al. 2026) secure quasar identifications
+  decline sharply at low S/N; the pipeline says so instead of staying silent.
+- The DR1 SPE performance paper (arXiv 2611.17960) notes a residual
+  classification bias toward 'galaxy' - one more reason the AMBIGUOUS class is
+  treated as honest uncertainty rather than failure here.
+
+### Independent line-redshift check (with `--z`)
+
+`line_redshift_consistency.csv` + a console table give the flux-weighted
+centroid of each strong line's excess above a median-filter continuum - a
+centroid computed **without reusing the fitted line center** - and its implied
+redshift. Lines deviating more than 2000 km/s from the fitted redshift are
+flagged INCONSISTENT: a mismatched strong line is the classic signature of a
+template alias or a misidentified feature. This cross-check is what raises a
+matched redshift from "the template liked it" to "the lines independently
+agree".
+
+### Real image cutouts (`--vis-cutout`)
+
+Morphology is the missing dimension in 1D spectroscopy: colour-based selections
+are impure in both directions (Smethurst et al. 2017 found only ~56%
+agreement between colour and morphology classifications for GZ2 AGN hosts),
+and the nuclear-vs-host balance (the f_PSF quantity of Fu et al. 2026) is
+visible directly in images. With `--vis-cutout` the pipeline finds a covering
+VIS (or NISP) mosaic in the archive via TAP, downloads a real cutout from the
+archive cutout service, and renders it with an asinh stretch, target marker and
+scale bar. For 0.5 < z < 2 sources expect a nuclear-dominated point source;
+resolved extended light or a companion between two images of one source is
+exactly the kind of thing worth checking by eye before quoting any lens or
+host claim.
+
+```bash
+# spectrum + derived properties + real VIS image of the target
+python nisp_quasar_workbench.py spectrum.fits --obj-id <ID> --z 1.495 \
+    --vis-cutout --cutout-size 10 --release q1
+```
+
+The cutout needs coordinates: they come from the file's META HDU, from archive
+fetch metadata (`--fetch-obj-ids`), or are looked up from `--obj-id` via TAP.
+If no mosaic in the release covers the position, the pipeline says so and
+continues with the spectroscopic analysis.
+
+### Lens screening grounding
+
+The absorber/pair routes follow the DR1-Foundation lensed-quasar search
+(arXiv 2611.39459: 0.1-4" pairs, SIE theta_E 0.21-2.64", median 1.01"), and
+the spectroscopic-deflector strategy is validated by the Q1 strong-lens
+spectroscopy programme (arXiv 2604.02726): NISP slitless spectra delivered
+redshifts for 461 of 579 strong-lens candidates (~80% characterisation rate).
 
 ## Host-galaxy science (roadmap)
 
