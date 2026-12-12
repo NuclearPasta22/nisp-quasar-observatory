@@ -2,6 +2,8 @@
 
 A small command-line Python tool for exploring **individual Euclid NISP spectra**. It reads the native `DpdSirCombinedSpectra` FITS product, selects an object by its Euclid `OBJ_ID`, and generates observed-frame, rest-frame, line, and quality diagnostics.
 
+New to Python or to astronomy data? Start with the [**beginner's guide**](TUTORIAL.md) — it explains the concepts, walks you through your first run in five minutes, and decodes every output.
+
 **See [`examples/`](examples/README.md) for three fully worked, committed-output walkthroughs**: one real quasar through the whole pipeline (spectrum + template match + line-consistency check + real VIS image cutout + art render), batch verification of 11 verified Q1 quasars fetched live from the archive, and a strong-lens screening demonstration.
 
 ## Install
