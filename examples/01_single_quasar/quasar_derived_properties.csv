@@ -1,0 +1,23 @@
+quantity,value,unit,method_or_reference,notes
+redshift,1.495,,user-supplied (--z),
+luminosity_distance,11.147120194870396,Gpc,Planck18,
+lookback_time,9.505747217241073,Gyr,Planck18,
+continuum_slope_beta_f_lambda,-1.452851986587069,,power-law fit to line-free bins,349 bins; f_lambda ∝ lambda^beta
+continuum_slope_alpha_f_nu,-0.547148013412931,,alpha = -beta - 2,composite quasar: beta_f_lambda ~ -1.56 (alpha_f_nu ~ -0.44)
+lambda_L_lambda_lamlam1350,3.3899471249628247e+44,erg/s,power-law continuum × 4 pi D_L^2,extrapolated from power law
+lambda_L_lambda_lamlam3000,2.3612910566946367e+44,erg/s,power-law continuum × 4 pi D_L^2,extrapolated from power law
+lambda_L_lambda_lamlam5100,1.8569075002574618e+44,erg/s,power-law continuum × 4 pi D_L^2,
+E_B_V_estimate,0.05,mag,observed slope vs SMC-reddened intrinsic beta=-1.5,"rough, assumes SMC curve; degenerate with host contamination"
+log10_M_BH,7.964576454336184,M_sun,"single-epoch virial, Greene & Ho 2005 (apj 630, 122)","via Hα, FWHM=2003 km/s"
+M_BH_adopted,92167212.80254224,M_sun,adopted estimator: Hα,
+L_Edd,1.1613068813120322e+46,erg/s,1.26e38 (M/M_sun) erg/s,
+L_bol,7.07481757598093e+44,erg/s,3.81 x lambdaLlambda(5100),
+Eddington_ratio,0.060921171568258305,,L_bol / L_Edd,
+BAL_trough_width,5364.719213872959,km/s,trough on Hα,
+BI_like_index,630.4160472150119,km/s,Weymann-style: depth-weighted area with BI width/velocity rules,
+min_normalized_flux_BAL,0.5066270327339403,,flux / smooth continuum baseline,
+peak_velocity_offset,9681.402767291556,km/s,candidate peak matched to Hα,peak S/N=3.3
+peak_velocity_offset,-1060.2804016722694,km/s,candidate peak matched to [O III] 4959,peak S/N=3.8
+peak_velocity_offset,271.1046340526528,km/s,candidate peak matched to Hα,peak S/N=7.5
+flag,sub-Eddington accretion (Edd ratio < 0.1),,derived classification,
+flag,"BAL-like trough on Hα: width 5365 km/s, BI-like index 630 km/s",,derived classification,

@@ -1,0 +1,2 @@
+source,line,rest_wavelength_A,observed_wavelength_A,redshift,line_flux_erg_s_cm2,line_flux_error_erg_s_cm2,line_luminosity_erg_s,line_luminosity_error_erg_s,fwhm_observed_A,fwhm_instrument_A,fwhm_intrinsic_km_s,equivalent_width_rest_A,continuum_flux_density,peak_amplitude_snr_approx,notes
+NISP — 2689353840663761572_SPECTRA_RGS.fits,Hα,6562.8,16374.186000000002,1.495,9.073620807708209e-16,4.074144502263172e-17,1.3490155267228166e+43,6.057211677830305e+41,112.77789643780869,27.29031,2003.4674700738149,87.60627916965583,4.15121130709563e-18,9.633270977153675,Balmer

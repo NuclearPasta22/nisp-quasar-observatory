@@ -1,0 +1,126 @@
+# Worked Examples
+
+Three end-to-end walkthroughs of the pipeline in this repository, on **real
+Euclid data** (plus one clearly-labelled synthetic lens demonstration), with
+the actual output files committed so you can see exactly what the tool
+produces before running anything.
+
+All outputs here were produced with the exact commands shown; nothing is
+hand-edited.
+
+---
+
+## Example 1 — One quasar, everything the tool can do (`01_single_quasar/`)
+
+**Target:** Euclid Q1 source `2689353840663761572`, a verified quasar from
+Fu et al. 2026 (A&A 711, A285) at **z = 1.495** (lookback 9.51 Gyr,
+D_L = 11.15 Gpc). Median per-bin S/N ≈ 5.5 — deliberately chosen because it is
+a *realistic faint Q1 quasar*, not a textbook bright one.
+
+```bash
+python nisp_quasar_workbench.py <id>_SPECTRA_RGS.fits \
+    --obj-id 2689353840663761572 --release q1 \
+    --match-templates --z 1.495 --vis-cutout --cutout-size 10 --art
+```
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `01_observed_spectrum.png` | The real NISP red-grism spectrum (11900–19000 Å) with fitted lines overplotted |
+| `06_template_match.png` | Template-match χ² landscape; best quasar fit z=1.495, classified AMBIGUOUS (Δχ²=+0.80, quasar-favoured but under the strict ±5 bar at S/N≈5.5) |
+| `line_redshift_consistency.csv` | **Independent confirmation:** Hα centroid → z=1.4953 (+40 km/s), Hβ → +123 km/s. The lines independently agree with the template redshift |
+| `emission_line_measurements.csv` | Hα FWHM ≈ 2000 km/s → log₁₀ M_BH = 7.97 (Greene & Ho 2005) |
+| `quasar_derived_properties.csv` | M_BH ≈ 9.2×10⁷ M☉, L_bol ≈ 7.1×10⁴⁴ erg/s, **Eddington ratio 0.06** (sub-Eddington flag), E(B−V) ≈ 0.05 |
+| `vis_cutout.png` | **A real Euclid VIS image of the quasar** (10″ cutout, asinh stretch, target marked). Nuclear-dominated point source — exactly what Fu et al. 2026 predict for 0.5 < z < 2 |
+| `quasar_artistic_render.png` | Physically-motivated art render: accretion disc, torus and narrow-line region coloured from the derived parameters |
+
+**Science notes printed by the confidence system:**
+- median per-bin S/N = 5.51 (no depth warning, but close to the S/N~5 regime where Fu et al. 2026 say secure IDs decline);
+- "Hα falls inside the NISP red-grism window at this z — redshifts here are the most robust";
+- a BAL-like Hα trough flag (treat cautiously — it is a single-flag diagnostic).
+
+---
+
+## Example 2 — Many quasars: batch verification from the live archive (`02_multiple_quasars/`)
+
+**Data:** 11 verified Q1 quasars fetched **live from the ESA Euclid archive**
+(the 12th requested id has no published spectrum and is reported honestly).
+
+```bash
+# verified_ids.txt = source_ids, one per line (first column of CSVs also works)
+python nisp_quasar_workbench.py --batch-verify verified_ids.txt \
+    --fetch-obj-ids verified_ids.txt --release q1 --fetch-max 12
+```
+
+**Result (committed in `batch_template_verification.csv`):**
+
+| Classification | Count | Notes |
+|---|---|---|
+| QUASAR | 4/11 | includes **two real z > 5 quasars: z=5.30 and z=5.155**, and one z=3.96 |
+| AMBIGUOUS (quasar-favoured, Δχ² > 0) | 7/11 | all have χ²_quasar < χ²_star; none classified as star |
+
+**Why this is the honest calibration story, not a failure:** at the Q1
+spectroscopic depth (J_E ≲ 21.5, H_E ≲ 21.3), many verified quasars have
+per-bin S/N near 5, where the strict Δχ² ≥ 5 bar is deliberately
+conservative. Every AMBIGUOUS object here is still quasar-favoured — the
+classifier never prefers a star — and the two high-z detections show the
+Lyα/Lyman-break extension working on real data. Cross-check any AMBIGUOUS
+candidate with the line-consistency table and the VIS cutout before
+promoting it.
+
+The spectra themselves are committed under `euclid_q1_spectra/` so the CSV is
+fully reproducible offline.
+
+---
+
+## Example 3 — Strong-lens screening (`03_strong_lens/`) — SYNTHETIC data
+
+> ⚠️ **This tile is synthetic** (`synthetic_lens_tile.fits`, generated mocks,
+> not archive data). It demonstrates the lens machinery end-to-end; run the
+> same commands on real DR1/Q1 tiles for science.
+
+**Setup:** three objects in one tile — A (quasar z=3.5 carrying a foreground
+absorber system at z_abs=2.5, RA 150.0 Dec 62.0), B (an identical spectrum
+×0.85, 1.2″ away — the second image), C (an unrelated z=2.0 quasar 3′ away).
+
+```bash
+# absorber screen on one object (foreground Mg II / Fe II / Mg I / Ca II / Na D)
+python nisp_quasar_workbench.py synthetic_lens_tile.fits --hdu 1 \
+    --match-templates --lens-screen
+
+# close-pair search across the whole tile
+python nisp_quasar_workbench.py synthetic_lens_tile.fits --lens-pairs
+```
+
+**What the committed outputs show:**
+
+| File | What it shows |
+|---|---|
+| `lens_absorbers.csv` + console | Mg II detected at z_abs=2.4936 (S/N=19.0, 8.2σ depth), **consistently with Ca II H&K at the same redshift** — the multi-line gate that suppresses single-feature aliases |
+| console | SIS Einstein radii if the absorber is the deflector: θ_E = 0.13″/0.22″/0.32″ for σ_v = 180/230/280 km/s (Planck18 cosmology) |
+| `07_lens_pair_1.png` | Image-to-image spectral comparison of the pair |
+| `lens_pairs.csv` | `CANDIDATE_LENS_PAIR: sep=1.19″, z=3.500/3.500, Δv=0 km/s, correlation=0.902` |
+| console | **CURIOS SCIENCE RESULT** message: two spectra consistent with two images of one source; check VIS imaging for the deflector between the images |
+
+Object C (same tile, different z) is correctly **not** paired with A/B. This
+strategy is validated by the Q1 strong-lens spectroscopy programme
+(arXiv 2604.02726): NISP slitless spectra characterised ~80% of the 579 Q1
+strong-lens candidates.
+
+---
+
+## Reproducing from scratch
+
+```bash
+git clone https://github.com/aGnRechter22/nisp-quasar-observatory
+cd nisp-quasar-observatory
+pip install -r requirements_nisp.txt
+# then the commands above; Example 1 and 2 need network access to
+# eas.esac.esa.int (TAP + cutout + spectrum services)
+```
+
+See the top-level README for the full feature documentation,
+literature grounding of every confidence note, and the current limitations
+(no quantitative PSF–host decomposition; cutouts require mosaic coverage of
+the position; red-grism redshifts outside the Hα window are continuum-driven).
