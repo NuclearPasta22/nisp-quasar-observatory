@@ -1015,6 +1015,7 @@ def make_template_match_plot(specs: list[Spectrum], summary: dict, output_path: 
 def index_obj_ids(fits_files: list[str]) -> dict[int, str]:
     index: dict[int, str] = {}
     for filename in fits_files:
+        found = False
         try:
             with fits.open(filename, memmap=True) as hdul:
                 for hdu in hdul:
@@ -1026,8 +1027,13 @@ def index_obj_ids(fits_files: list[str]) -> dict[int, str]:
                     except ValueError:
                         continue
                     index.setdefault(oid, filename)
+                    found = True
         except Exception as exc:
             print(f"WARNING: could not index {filename}: {exc}", file=sys.stderr)
+        if not found:
+            oid = _fetch_oid_from_filename(filename)
+            if oid is not None:
+                index.setdefault(oid, filename)
     return index
 
 
@@ -1144,7 +1150,7 @@ def fetch_dr1_spectra(obj_ids: Iterable[int], download_dir: Path,
 
 
 def _fetch_oid_from_filename(path: str | Path) -> int | None:
-    match = re.search(r"^(\d+)_SPECTRA", Path(path).name)
+    match = re.search(r"^(-?\d+)_SPECTRA", Path(path).name)
     return int(match.group(1)) if match else None
 
 
