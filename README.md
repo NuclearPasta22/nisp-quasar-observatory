@@ -162,6 +162,49 @@ python nisp_quasar_workbench.py tile1.fits tile2.fits \
 Per-object results (classification, best redshift, chi2, recovered flag) are
 written to `batch_template_verification.csv`.
 
+## Real DR1 data from the ESA archive (`--fetch-obj-ids`, `--dr1-cone`)
+
+The workbench also reads the **real public Euclid data**: it queries the ESA
+Euclid Science Archive (PDR) directly - IVOA TAP for metadata
+(`dr1.spectra_source`), DataLink retrieval for the spectra - using only the
+Python standard library, no extra dependencies and no account. Spectra come
+down as the per-source red-grism (NISP RGS) combined spectra, exactly the
+product family (`DpdSirCombinedSpectra`) the native tile reader already
+handles; flux units are the same 1e-16 erg/s/cm2/A.
+
+Two ways in:
+
+```bash
+# fetch the spectra for a list of source_ids (one per line, or CSV with
+# source_id in the first column - the verified-quasar list format works)
+python nisp_quasar_workbench.py --fetch-obj-ids verified_quasar_obj_ids.txt --lens-pairs
+
+# discover every source with a published spectrum in a 2 arcmin cone,
+# write the source list to CSV, fetch it (capped by --fetch-max), analyse
+python nisp_quasar_workbench.py --dr1-cone 359.139 -32.176 2.0 --fetch-max 20 --lens-pairs
+
+# single fetched object through the normal analysis path
+python nisp_quasar_workbench.py --fetch-obj-ids ids.txt --obj-id <source_id> \
+    --match-templates --lens-screen
+```
+
+Files are cached in `<out>/euclid_dr1_spectra/` (re-runs skip downloads),
+positions are joined from the archive (`ra_obj`/`dec_obj`), and a
+`dr1_fetch_report.csv` records what was retrieved. Sources without a
+published spectrum in the release are reported and skipped. `--release q1`
+queries the Quick Release instead of DR1. Set `EUCLID_ARCHIVE_URL` to redirect
+the archive host (mirrors/testing).
+
+Honest expectations for the pair search on random DR1 positions: a generic
+cone lands mostly on faint field galaxies (typical per-bin S/N ~ 1-2), which
+the classifier correctly refuses to call quasars. Productive use is to feed it
+**catalogue-selected** source lists (known quasar candidates, or close-pair
+separations from the DR1 lensed-quasar search / ECLIPSE catalogues) and let
+the archive fetch + classifier + correlation do the spectroscopy. Also note
+the archive serves the red grism (11 900-19 000 A observed), so Ly-alpha is
+accessible only for z >= 8.8; emission-line redshifts up to that limit come
+from H beta/[O III]/H alpha.
+
 ## Gravitational-lens screening (`--lens-screen`, `--lens-pairs`)
 
 Euclid DR1 already contains dedicated strong-lens science: the DR1-Foundation

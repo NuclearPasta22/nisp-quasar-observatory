@@ -34,6 +34,12 @@ python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 \
 # Batch search for close quasar pairs = candidate strongly lensed quasars
 python nisp_quasar_workbench.py tile1.fits tile2.fits --lens-pairs
 
+# Pull the real spectra for a list of Euclid source_ids straight from the ESA
+# Euclid Science Archive (public DR1 data) and search them for lensed pairs
+python nisp_quasar_workbench.py --fetch-obj-ids verified_quasar_obj_ids.txt --lens-pairs
+# ...or discover and fetch every source with a published spectrum in a sky cone
+python nisp_quasar_workbench.py --dr1-cone 267.78 65.53 2.0 --lens-pairs
+
 The default native Euclid scaling is applied:
   SIGNAL * 1e-16 erg s-1 cm-2 Angstrom-1
   sqrt(VAR) * 1e-16 erg s-1 cm-2 Angstrom-1
@@ -54,10 +60,16 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import math
+import os
 import re
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 import warnings
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -156,8 +168,10 @@ def _find_native_hdu(hdul: fits.HDUList, obj_id: int | None, hdu_selector: str |
     meta_hdu = None
     object_prefix = None
     if obj_id is not None:
+        has_obj_id_headers = False
         for candidate in hdul:
             if candidate.header.get("OBJ_ID") is not None:
+                has_obj_id_headers = True
                 try:
                     if int(candidate.header["OBJ_ID"]) == int(obj_id):
                         meta_hdu = candidate
@@ -165,6 +179,13 @@ def _find_native_hdu(hdul: fits.HDUList, obj_id: int | None, hdu_selector: str |
                         break
                 except (TypeError, ValueError):
                     pass
+        if meta_hdu is None and not has_obj_id_headers:
+            singles = [
+                h for h in hdul
+                if {"WAVELENGTH", "SIGNAL"}.issubset(_column_names(h))
+            ]
+            if len(singles) == 1:
+                return singles[0], None, None
         if meta_hdu is None:
             raise ValueError(
                 f"OBJ_ID {obj_id} was not found in the META HDUs of this file. "
@@ -984,6 +1005,140 @@ def index_obj_ids(fits_files: list[str]) -> dict[int, str]:
     return index
 
 
+# --------------------------------------------------------------------------- #
+# Real Euclid data from the ESA Science Archive (PDR): TAP + DataLink spectra
+#
+# Spectra are retrieved with a form POST to  <archive>/sas-dd/data  with
+# ID=<source_id>, RELEASE=<release>, RETRIEVAL_TYPE=SPECTRA_RGS (NISP red
+# grism; SPECTRA_BGS is the blue grism, empty in Q1/DR1), USE_ZIP_ALWAYS.
+# Catalogue metadata (positions) comes from IVOA TAP at <archive>/tap-server
+# on the table <release>.spectra_source (dr1.spectra_source for DR1).
+# EUCLID_ARCHIVE_URL overrides the archive host (default https://eas.esac.esa.int).
+# --------------------------------------------------------------------------- #
+
+EUCLID_ARCHIVE_URL = os.environ.get("EUCLID_ARCHIVE_URL", "https://eas.esac.esa.int")
+
+
+def _tap_sync_csv(adql: str, timeout: float = 180.0) -> list[dict]:
+    url = (f"{EUCLID_ARCHIVE_URL}/tap-server/tap/sync?"
+           + urllib.parse.urlencode({"REQUEST": "doQuery", "LANG": "ADQL",
+                                     "FORMAT": "csv", "QUERY": adql}))
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(300).decode(errors="replace")
+        raise RuntimeError(f"archive TAP query failed (HTTP {exc.code}): {detail[:200]}") from exc
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def dr1_cone_sources(ra_deg: float, dec_deg: float, radius_arcmin: float,
+                     release: str = "dr1") -> list[dict]:
+    """Sources with published combined spectra inside a cone, via TAP."""
+    adql = (f"SELECT source_id, ra_obj, dec_obj, file_name, hdu_index "
+            f"FROM {release}.spectra_source "
+            f"WHERE DISTANCE({float(ra_deg)!r}, {float(dec_deg)!r}, ra_obj, dec_obj) "
+            f"< {float(radius_arcmin) / 60.0!r}")
+    return _tap_sync_csv(adql)
+
+
+def dr1_source_coords(obj_ids: Iterable[int], release: str = "dr1") -> dict[int, dict]:
+    """RA/Dec for source_ids from the <release>.spectra_source TAP table."""
+    ids = sorted({int(i) for i in obj_ids})
+    coords: dict[int, dict] = {}
+    for k in range(0, len(ids), 200):
+        chunk = ids[k:k + 200]
+        adql = (f"SELECT source_id, ra_obj, dec_obj FROM {release}.spectra_source "
+                f"WHERE source_id IN ({','.join(str(i) for i in chunk)})")
+        for row in _tap_sync_csv(adql):
+            try:
+                oid = int(str(row["source_id"]).strip())
+            except (KeyError, ValueError, TypeError):
+                continue
+            ra, dec = row.get("ra_obj"), row.get("dec_obj")
+            coords[oid] = {
+                "ra": float(ra) if ra not in ("", None) else None,
+                "dec": float(dec) if dec not in ("", None) else None,
+            }
+    return coords
+
+
+def fetch_dr1_spectra(obj_ids: Iterable[int], download_dir: Path,
+                      release: str = "dr1",
+                      retrieval_type: str = "SPECTRA_RGS") -> dict[int, Path]:
+    """Download the archive-served per-source spectra (zip -> one-spectrum FITS).
+
+    Returns {source_id: local FITS path}. Already-downloaded files are reused.
+    Sources without a published spectrum in this release are reported and skipped.
+    """
+    download_dir.mkdir(parents=True, exist_ok=True)
+    ids = sorted({int(i) for i in obj_ids})
+    fetched: dict[int, Path] = {}
+    for n, oid in enumerate(ids, 1):
+        target = download_dir / f"{oid}_{retrieval_type}.fits"
+        if target.exists():
+            fetched[oid] = target
+            print(f"  [{n}/{len(ids)}] source_id {oid}: cached ({target.name})")
+            continue
+        params = {"ID": str(oid), "RELEASE": release,
+                  "RETRIEVAL_TYPE": retrieval_type,
+                  "USE_ZIP_ALWAYS": "true", "TAPCLIENT": "ASTROQUERY"}
+        req = urllib.request.Request(
+            f"{EUCLID_ARCHIVE_URL}/sas-dd/data",
+            data=urllib.parse.urlencode(params).encode(),
+            headers={"User-Agent": "nisp-quasar-workbench/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                blob = resp.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(300).decode(errors="replace")
+            print(f"  [{n}/{len(ids)}] source_id {oid}: HTTP {exc.code} from the "
+                  f"archive; skipped ({detail.strip()[:120]})", file=sys.stderr)
+            continue
+        except Exception as exc:
+            print(f"  [{n}/{len(ids)}] source_id {oid}: download failed: {exc}",
+                  file=sys.stderr)
+            continue
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(blob))
+            members = [m for m in zf.namelist() if m.lower().endswith(".fits")]
+        except zipfile.BadZipFile:
+            print(f"  [{n}/{len(ids)}] source_id {oid}: archive returned a non-zip "
+                  f"payload ({len(blob)} bytes); skipped", file=sys.stderr)
+            continue
+        if not members:
+            print(f"  [{n}/{len(ids)}] source_id {oid}: no {retrieval_type} spectrum "
+                  f"published in release {release}; skipped")
+            continue
+        target.write_bytes(zf.read(members[0]))
+        fetched[oid] = target
+        print(f"  [{n}/{len(ids)}] source_id {oid}: saved {target.name} "
+              f"({target.stat().st_size} bytes)")
+    return fetched
+
+
+def _fetch_oid_from_filename(path: str | Path) -> int | None:
+    match = re.search(r"^(\d+)_SPECTRA", Path(path).name)
+    return int(match.group(1)) if match else None
+
+
+def _apply_fetch_metadata(spec: Spectrum, obj_id: int | None,
+                          fetched_coords: dict[int, dict] | None) -> None:
+    """Fill identity/position for archive-fetched spectra (they carry no META HDU)."""
+    if obj_id is None:
+        obj_id = _fetch_oid_from_filename(spec.source_file)
+    if obj_id is None:
+        return
+    if spec.obj_id is None:
+        spec.obj_id = obj_id
+    meta = (fetched_coords or {}).get(obj_id)
+    if meta:
+        if spec.ra is None:
+            spec.ra = meta.get("ra")
+        if spec.dec is None:
+            spec.dec = meta.get("dec")
+
+
 def run_batch_verification(args, output_dir: Path) -> int:
     """Batch mode: classify every listed OBJ_ID and report quasar recovery
     accuracy against the provided list of known quasars."""
@@ -994,7 +1149,7 @@ def run_batch_verification(args, output_dir: Path) -> int:
         if not line or line.startswith("#"):
             continue
         try:
-            ids.append(int(line.split()[0]))
+            ids.append(int(line.split(",")[0].split()[0]))
         except ValueError:
             print(f"WARNING: skipping non-numeric list entry: {line!r}", file=sys.stderr)
     if not ids:
@@ -1009,7 +1164,8 @@ def run_batch_verification(args, output_dir: Path) -> int:
                 templates[cls] = ext[cls]
 
     print(f"Indexing {len(args.fits_files)} FITS file(s)...")
-    index = index_obj_ids(args.fits_files)
+    index = dict(getattr(args, "fetched_files", None)
+                 or index_obj_ids(args.fits_files))
     print(f"Indexed {len(index)} unique OBJ_IDs.\n")
 
     rows = []
@@ -1032,6 +1188,7 @@ def run_batch_verification(args, output_dir: Path) -> int:
                 fname, oid, None, args.flux_scale,
                 quality_min=args.quality_min, reject_mask_bits=args.reject_mask_bits
             )
+            _apply_fetch_metadata(spec, oid, getattr(args, "fetched_coords", None))
             _, summary = match_templates([spec], args.z_min, args.z_max,
                                          args.match_z_step, templates=templates)
             q, s = summary["best_quasar"], summary["best_star"]
@@ -1281,7 +1438,8 @@ def run_lens_pair_search(args, output_dir: Path) -> int:
     template-match every OBJ_ID in the tiles, then flag close pairs
     (0.1-4 arcsec, consistent redshifts, matching spectra) as candidate
     strongly lensed quasars whose images can be compared spectrum-to-spectrum."""
-    index = index_obj_ids(args.fits_files)
+    index = dict(getattr(args, "fetched_files", None)
+                 or index_obj_ids(args.fits_files))
     print(f"Indexed {len(index)} unique OBJ_IDs; template-matching each spectrum...")
     entries = []
     for n, (oid, fname) in enumerate(sorted(index.items()), 1):
@@ -1289,6 +1447,7 @@ def run_lens_pair_search(args, output_dir: Path) -> int:
             spec = read_euclid_spectrum(
                 fname, oid, None, args.flux_scale,
                 quality_min=args.quality_min, reject_mask_bits=args.reject_mask_bits)
+            _apply_fetch_metadata(spec, oid, getattr(args, "fetched_coords", None))
             _, summary = match_templates([spec], args.z_min, args.z_max,
                                          args.match_z_step)
             q, s = summary["best_quasar"], summary["best_star"]
@@ -2669,7 +2828,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Plot and measure individual Euclid/NISP quasar spectra."
     )
-    parser.add_argument("fits_files", nargs="+", help="One or more DpdSirCombinedSpectra FITS files")
+    parser.add_argument("fits_files", nargs="*", default=[],
+                        help="One or more DpdSirCombinedSpectra FITS files; optional when "
+                             "--fetch-obj-ids or --dr1-cone downloads the data instead")
     parser.add_argument("--obj-id", type=int, default=None,
                         help="Euclid MER OBJ_ID to extract from each FITS file")
     parser.add_argument("--hdu", default=None,
@@ -2724,6 +2885,24 @@ def main(argv: list[str] | None = None) -> int:
                         help="Image width/height in pixels for --art")
     parser.add_argument("--efficiency", type=float, default=0.1,
                         help="Radiative efficiency eta for the accretion-rate estimate (0-1)")
+    parser.add_argument("--fetch-obj-ids", default=None, metavar="SOURCE_ID_LIST",
+                        help="Before analysis, download the real spectra for these Euclid "
+                             "source_ids from the ESA Euclid Science Archive (PDR) via TAP + "
+                             "DataLink; list format as --batch-verify. Downloaded FITS files "
+                             "(cached in <out>/euclid_<release>_spectra/) are then used as the "
+                             "input data")
+    parser.add_argument("--dr1-cone", nargs=3, type=float,
+                        metavar=("RA_DEG", "DEC_DEG", "RADIUS_ARCMIN"),
+                        help="Query the archive for sources with published spectra inside a "
+                             "cone (dr1.spectra_source), write the source list to CSV, and "
+                             "fetch those spectra unless --fetch-obj-ids is also given "
+                             "(capped by --fetch-max)")
+    parser.add_argument("--release", default="dr1",
+                        help="Euclid archive release/schema for --fetch-obj-ids and "
+                             "--dr1-cone (default: dr1; use q1 for the Quick Release)")
+    parser.add_argument("--fetch-max", type=int, default=100,
+                        help="Maximum number of spectra downloaded in one run (default 100; "
+                             "be considerate of the shared archive service)")
     parser.add_argument("--out", default="nisp_quasar_output", help="Output directory")
     args = parser.parse_args(argv)
 
@@ -2737,6 +2916,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--reject-mask-bits must be non-negative")
     if args.art and args.z is None:
         parser.error("--art requires --z so the scene can be built from derived properties")
+    if not args.fits_files and not args.fetch_obj_ids and args.dr1_cone is None:
+        parser.error("provide FITS file(s), or --fetch-obj-ids/--dr1-cone to download "
+                     "real spectra from the ESA Euclid archive")
     if not 0.0 < args.efficiency <= 1.0:
         parser.error("--efficiency must lie between 0 (exclusive) and 1")
     if args.render_px < 64 or args.render_px > 4000:
@@ -2748,6 +2930,73 @@ def main(argv: list[str] | None = None) -> int:
 
     output_dir = Path(args.out)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    args.fetched_files = {}
+    args.fetched_coords = {}
+    fetch_ids: list[int] = []
+    cone_rows: list[dict] = []
+    if args.dr1_cone is not None:
+        ra_deg, dec_deg, radius_arcmin = args.dr1_cone
+        try:
+            cone_rows = dr1_cone_sources(ra_deg, dec_deg, radius_arcmin,
+                                         release=args.release)
+        except Exception as exc:
+            print(f"ERROR: cone query on {args.release}.spectra_source failed: {exc}",
+                  file=sys.stderr)
+            return 2
+        _write_csv(output_dir / f"{args.release}_cone_sources.csv", cone_rows)
+        print(f"Cone query ({args.release}.spectra_source): {len(cone_rows)} source(s) "
+              f"with published spectra within {radius_arcmin}' of "
+              f"({ra_deg}, {dec_deg}); written to {args.release}_cone_sources.csv")
+        fetch_ids = [int(str(r["source_id"]).strip()) for r in cone_rows][:args.fetch_max]
+    if args.fetch_obj_ids:
+        fetch_ids = []
+        for line in Path(args.fetch_obj_ids).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                fetch_ids.append(int(line.split(",")[0].split()[0]))
+            except ValueError:
+                print(f"WARNING: skipping non-numeric list entry: {line!r}",
+                      file=sys.stderr)
+    if args.fetch_obj_ids and not fetch_ids:
+        print(f"ERROR: no usable source_ids parsed from {args.fetch_obj_ids} "
+              "(one per line, or a CSV with source_id in the first column).",
+              file=sys.stderr)
+        return 2
+    if fetch_ids:
+        print(f"\nFetching real spectra from the ESA Euclid archive "
+              f"({EUCLID_ARCHIVE_URL}, release {args.release}, "
+              f"{len(fetch_ids)} source_id(s), cap {args.fetch_max})...")
+        try:
+            args.fetched_coords = dr1_source_coords(fetch_ids, release=args.release)
+            args.fetched_files = {oid: str(path) for oid, path in fetch_dr1_spectra(
+                fetch_ids, output_dir / f"euclid_{args.release}_spectra",
+                release=args.release).items()}
+        except Exception as exc:
+            print(f"ERROR: archive fetch failed: {exc}", file=sys.stderr)
+            return 2
+        if not args.fetched_files:
+            print("No spectra were downloaded for the requested source_ids "
+                  f"(release {args.release}); nothing to analyse.", file=sys.stderr)
+            return 2
+        _write_csv(output_dir / f"{args.release}_fetch_report.csv",
+                   [{"source_id": oid,
+                     "ra": (args.fetched_coords.get(oid) or {}).get("ra", ""),
+                     "dec": (args.fetched_coords.get(oid) or {}).get("dec", ""),
+                     "file": Path(p).name}
+                    for oid, p in sorted(args.fetched_files.items())])
+        if not args.fits_files:
+            args.fits_files = list(args.fetched_files.values())
+        print(f"{len(args.fetched_files)} archive spectrum file(s) ready; "
+              "proceeding with the requested analysis mode.\n")
+        if (len(args.fetched_files) > 1 and not args.batch_verify
+                and not args.lens_pairs and args.obj_id is None):
+            print("Multiple spectra fetched. Choose an analysis mode: --lens-pairs, "
+                  "--batch-verify, or a single object with --obj-id <source_id> "
+                  "(plus e.g. --match-templates --lens-screen).")
+            return 0
 
     if args.batch_verify:
         return run_batch_verification(args, output_dir)
@@ -2764,6 +3013,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"ERROR reading {filename}: {exc}", file=sys.stderr)
             return 2
+    if getattr(args, "fetched_coords", None):
+        for spec in specs:
+            _apply_fetch_metadata(spec, None, args.fetched_coords)
 
     if len(specs) > 1:
         ids = {s.obj_id for s in specs if s.obj_id is not None}
@@ -2923,6 +3175,11 @@ def main(argv: list[str] | None = None) -> int:
         print("  06_template_match.png")
     if lens_screen_ran:
         print("  lens_absorbers.csv")
+    if getattr(args, "fetched_files", None):
+        print(f"  {args.release}_fetch_report.csv")
+        print(f"  euclid_{args.release}_spectra/ (downloaded FITS files)")
+    if cone_rows:
+        print(f"  {args.release}_cone_sources.csv")
     if args.lens_pairs:
         print("  lens_pairs.csv")
         print("  lens_pair_objects.csv")
