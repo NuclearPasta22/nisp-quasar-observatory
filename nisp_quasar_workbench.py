@@ -2637,18 +2637,152 @@ def _apply_smc_reddening(rgb_linear: np.ndarray, ebv: float) -> np.ndarray:
     return rgb_linear * attenuation[np.newaxis, :]
 
 
-def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
-                        inclination_deg: float = 65.0, px: int = 1000,
-                        efficiency: float = 0.1, seed: int = 7) -> None:
-    """Render a physically-motivated image of the quasar system.
+def _gr_disk_image(context: dict, inclination_deg: float, px: int,
+                   efficiency: float, r_out: float = 14.0,
+                   dphi: float = 0.025, phi_max: float | None = None,
+                   t_hue_peak: float = 12000.0, seed: int = 7
+                   ) -> tuple[np.ndarray, dict]:
+    """General-relativistic ray-traced image of the inner accretion disk.
 
-    Uses the derived black-hole mass, bolometric luminosity, Eddington ratio,
-    reddening estimate, and BAL status to build: a Shakura-Sunyaev thin disk
-    with realistic T(r) and blackbody colors rendered through CIE 1931 color
-    matching functions into sRGB, Doppler beaming on the approaching side,
-    reverberation-sized BLR clouds, an ionization-graded NLR, a dusty torus,
-    an optional BAL wind cone, and host-galaxy glow — all reddened with the
-    estimated SMC curve, log-stretched for display.
+    Backward-integrates null geodesics of the Schwarzschild metric,
+    d2u/dphi2 = -u + 1.5 r_s u^2 (u = 1/r, lengths in r_s), from a distant
+    camera through the equatorial disk plane (Luminet 1979, A&A 75, 228;
+    James et al. 2015, Class. Quantum Grav. 32, 065001). The black-hole
+    shadow (b < 3*sqrt(3)/2 r_s), the photon ring, the lensed far side of the
+    disk and its higher-order images all emerge from the integration.
+
+    Observed intensity follows I_obs ~ g^3 T(r)^4 with g = Doppler_factor *
+    sqrt(1 - r_s/r); T(r) is the Shakura-Sunyaev profile. Hue uses the
+    blackbody color at g*T(r), tonemapped into the visual band (a real quasar
+    disk peaks in the EUV, so absolute color would be saturated blue).
+    """
+    if phi_max is None:
+        phi_max = 2.8 * math.pi
+    rs = 1.0
+    r_in = 3.0 * rs                      # ISCO of a Schwarzschild hole
+    b_crit = 1.5 * math.sqrt(3.0) * rs   # photon-capture impact parameter
+    incl = math.radians(inclination_deg)
+    sin_i, cos_i = math.sin(incl), math.cos(incl)
+    vhat = np.array([sin_i, 0.0, cos_i])        # BH -> camera direction
+    fhat = -vhat                                # camera forward (toward BH)
+    rhat = np.array([cos_i, 0.0, -sin_i])       # screen right
+    uhat = np.array([0.0, 1.0, 0.0])            # screen up
+    D = 4000.0                                  # camera distance, in r_s
+    half = 1.2 * r_out
+    axis = np.linspace(-half, half, px)
+    X, Y = np.meshgrid(axis, axis)
+    dirs = (fhat[None, None, :]
+            + (X / D)[..., None] * rhat[None, None, :]
+            + (Y / D)[..., None] * uhat[None, None, :])
+    dirs /= np.linalg.norm(dirs, axis=-1, keepdims=True)
+    C = D * vhat
+    nvec = np.cross(C, dirs)
+    b = np.linalg.norm(nvec, axis=-1)
+    e2 = np.cross(nvec / b[..., None], vhat[None, None, :])
+    e1z = vhat[2]
+    phi_node = np.mod(np.arctan2(-e1z, e2[..., 2]), math.pi)
+
+    u = np.full((px, px), 1.0 / D)
+    up = np.sqrt(np.clip(1.0 - (b / D) ** 2, 0.0, 1.0)) / np.maximum(b, 1e-9)
+    phi = np.zeros((px, px))
+    next_cross = phi_node.copy()
+    status = np.zeros((px, px), dtype=np.int8)   # 0 active, 1 disk, 2 captured, 3 escaped
+    hit_r = np.full((px, px), np.nan)
+    hit_phi = np.full((px, px), np.nan)
+    hit_up = np.full((px, px), np.nan)
+
+    def _rk(uu, vv):
+        return vv, -uu + 1.5 * rs * uu * uu
+
+    for _ in range(int(phi_max / dphi)):
+        act = status == 0
+        if not act.any():
+            break
+        k1u, k1v = _rk(u, up)
+        k2u, k2v = _rk(u + 0.5 * dphi * k1u, up + 0.5 * dphi * k1v)
+        k3u, k3v = _rk(u + 0.5 * dphi * k2u, up + 0.5 * dphi * k2v)
+        k4u, k4v = _rk(u + dphi * k3u, up + dphi * k3v)
+        du = dphi / 6.0 * (k1u + 2 * k2u + 2 * k3u + k4u)
+        dv = dphi / 6.0 * (k1v + 2 * k2v + 2 * k3v + k4v)
+        u_new = np.where(act, u + du, u)
+        up_new = np.where(act, up + dv, up)
+        phi_new = np.where(act, phi + dphi, phi)
+        cap = act & (u_new >= 1.0)
+        cross = act & ~cap & (phi < next_cross) & (phi_new >= next_cross)
+        frac = np.where(cross, (next_cross - phi)
+                        / np.maximum(phi_new - phi, 1e-12), 0.0)
+        u_c = u + frac * du
+        up_c = up + frac * dv
+        r_c = 1.0 / np.where(cross, u_c, np.inf)
+        disk = cross & (r_c >= r_in) & (r_c <= r_out)
+        first = disk & (status == 0)
+        hit_r = np.where(first, r_c, hit_r)
+        hit_phi = np.where(first, phi + frac * dphi, hit_phi)
+        hit_up = np.where(first, up_c, hit_up)
+        status = np.where(first, 1, status)
+        cont = cross & ~disk & (status == 0)
+        next_cross = np.where(cont, next_cross + math.pi, next_cross)
+        esc = act & ~cap & ~cross & (u_new < 1.0 / (D * 1.1)) & (up_new < 0)
+        status = np.where(esc, 3, status)
+        status = np.where(cap & (status == 0), 2, status)
+        status = np.where(act & (status == 0) & (phi_new >= phi_max - dphi)
+                          & ((b < b_crit) | (u_new > 0.5)), 2, status)
+        status = np.where(act & (status == 0) & (phi_new >= phi_max - dphi), 3, status)
+        u, up, phi = u_new, up_new, phi_new
+
+    img = np.zeros((px, px, 3))
+    hit = status == 1
+    if hit.any():
+        r = hit_r[hit]
+        ph = hit_phi[hit]
+        e2h = e2[hit]
+        cph, sph = np.cos(ph), np.sin(ph)
+        radial = cph[:, None] * vhat[None, :] + sph[:, None] * e2h
+        angular = -sph[:, None] * vhat[None, :] + cph[:, None] * e2h
+        drdphi = -hit_up[hit] * r * r
+        tang = drdphi[:, None] * radial + r[:, None] * angular
+        tang /= np.linalg.norm(tang, axis=-1, keepdims=True)
+        n_f = -tang
+        beta = np.sqrt(np.clip(0.5 / np.maximum(r - 1.0, 0.05), 0.0, 0.99))
+        zaxis = np.array([0.0, 0.0, 1.0])
+        tdir = np.cross(np.broadcast_to(zaxis, radial.shape), radial)
+        tdir /= np.linalg.norm(tdir, axis=-1, keepdims=True)
+        gamma = 1.0 / np.sqrt(np.clip(1.0 - beta * beta, 1e-9, 1.0))
+        mu = np.sum(tdir * n_f, axis=-1)
+        dop = 1.0 / (gamma * (1.0 - beta * mu))
+        gfac = dop * np.sqrt(1.0 - 1.0 / r)
+        tshape = (r / r_in) ** -0.75 \
+            * np.clip(1.0 - np.sqrt(r_in / r), 0.0, None) ** 0.25
+        tshape_max = 0.4879
+        t_hue = t_hue_peak * (tshape / tshape_max) * gfac
+        hue, _lum = _temp_to_rgb(np.clip(t_hue, 800.0, 40000.0))
+        intens = (gfac ** 3) * (tshape / tshape_max) ** 4
+        k_disp = 400.0
+        disp = np.log10(1.0 + k_disp * intens) / math.log10(1.0 + k_disp)
+        img[hit] = np.clip(hue * disp[:, None] * 1.4, 0.0, 1.0)
+    img[status == 2] = 0.0
+    rng = np.random.default_rng(seed)
+    stars = rng.random((px, px))
+    sky = (status == 3) & (stars < 0.0022)
+    amp = 0.25 + 0.75 * rng.random((px, px))
+    tint = np.array([0.92, 0.95, 1.0])
+    img[sky] = np.clip(amp[sky, None] * tint[None, :], 0.0, 1.0)
+    info = {
+        "r_in": r_in, "r_out": r_out, "b_crit": b_crit,
+        "g_min": float(np.min(gfac)) if hit.any() else float("nan"),
+        "g_max": float(np.max(gfac)) if hit.any() else float("nan"),
+        "n_hit": int(hit.sum()), "n_captured": int((status == 2).sum()),
+    }
+    return img, info
+
+
+def _wide_field_canvas(context: dict, inclination_deg: float, px: int,
+                       efficiency: float, seed: int
+                       ) -> tuple[np.ndarray, dict, list[str]]:
+    """Stylized wide-field context scene (BLR, NLR, torus, host, BAL wind).
+
+    Log-compressed projection, hand-built photon-ring hint removed in favor of
+    the GR panel; returns the display canvas plus caption data.
     """
     rng = np.random.default_rng(seed)
     z = context["z"]
@@ -2725,12 +2859,9 @@ def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
     for c in range(3):
         canvas[:, :, c] += hue[:, :, c] * brightness
 
-    # Black hole shadow with a thin bright photon-ring hint.
+    # Black hole shadow (the real photon ring lives in the GR panel).
     shadow = rho < r_shadow
     canvas[shadow] = 0.0
-    ring = (rho >= r_shadow) & (rho < 1.18 * r_shadow)
-    for c in range(3):
-        canvas[:, :, c] += ring * (0.5 * doppler * (c / 3.0 + 0.7))
 
     # --- Broad-line region clouds ---
     n_blr = 2600
@@ -2830,20 +2961,73 @@ def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
     canvas = _apply_smc_reddening(canvas, context.get("ebv", float("nan")))
     stretched = np.clip(canvas, 0.0, 1.0) ** (1.0 / 2.2)
 
-    # --- Figure with caption ---
-    fig = plt.figure(figsize=(10, 11.6), facecolor="#0b0d12")
-    ax = fig.add_axes([0.02, 0.24, 0.96, 0.73])
-    ax.imshow(stretched, origin="lower", interpolation="bilinear")
-    ax.set_xticks([])
-    ax.set_yticks([])
-    for spine in ax.spines.values():
-        spine.set_color("#333a46")
+    caption = {
+        "t_isco": t_isco, "r_blr_cm": r_blr_cm, "r_torus_in": r_torus_in,
+        "bal": bool(bal_troughs),
+        "bal_width": max((t["width_km_s"] for t in bal_troughs), default=float("nan")),
+    }
+    return stretched, caption, assumed
+
+
+def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
+                        inclination_deg: float = 65.0, px: int = 1000,
+                        efficiency: float = 0.1, seed: int = 7) -> None:
+    """Render the quasar in two panels.
+
+    Main panel: a true general-relativistic ray-trace of the inner accretion
+    disk (Schwarzschild null geodesics, Luminet 1979 method) — shadow, photon
+    ring, lensed far side, Doppler beaming and gravitational redshift all come
+    from the integration. Context panel: the stylized wide-field scene (BLR,
+    NLR, torus, host glow, BAL wind) at log-compressed scale.
+    """
+    gr_px = int(np.clip(px, 260, 520))
+    gr_img, gr = _gr_disk_image(context, inclination_deg, gr_px, efficiency,
+                                seed=seed)
+    wf_px = int(np.clip(px // 2, 300, 640))
+    wf_img, cap, assumed = _wide_field_canvas(context, inclination_deg,
+                                              wf_px, efficiency, seed)
+
+    m_solar = context.get("m_bh_solar", float("nan"))
+    l_bol = context.get("l_bol", float("nan"))
+    z = context["z"]
+    r_s_cm = 2.0 * _G_CGS * (m_solar * _M_SUN) / _C_LIGHT ** 2
+    rs_au = r_s_cm / 1.496e13
 
     def fmt(x, sig=3):
         if not np.isfinite(x):
             return "n/a"
         return f"{x:.{sig}g}"
 
+    fig = plt.figure(figsize=(10, 13.4), facecolor="#0b0d12")
+    ax1 = fig.add_axes([0.06, 0.585, 0.88, 0.385])
+    ax1.imshow(gr_img, origin="lower", interpolation="bilinear")
+    ax1.set_xticks([])
+    ax1.set_yticks([])
+    ax1.set_title("Inner engine — general-relativistic ray-traced accretion disk\n"
+                  "(Schwarzschild null geodesics, Luminet 1979 / James et al. 2015 method)",
+                  color="#c9d2e0", fontsize=9.5)
+    for spine in ax1.spines.values():
+        spine.set_color("#333a46")
+
+    ax2 = fig.add_axes([0.06, 0.175, 0.88, 0.325])
+    ax2.imshow(wf_img, origin="lower", interpolation="bilinear")
+    ax2.set_xticks([])
+    ax2.set_yticks([])
+    ax2.set_title("Wide-field context — BLR, NLR, dusty torus, host (stylized, "
+                  "log-compressed, not to scale)", color="#c9d2e0", fontsize=9.5)
+    for spine in ax2.spines.values():
+        spine.set_color("#333a46")
+
+    gr_lines = [
+        f"GR panel: geodesics d2u/dphi2 = -u + 1.5 r_s u^2 traced backward from the "
+        f"camera; disk r = {gr['r_in']:.0f}-{gr['r_out']:.0f} r_s;",
+        f"shadow b < {gr['b_crit']:.2f} r_s and photon ring emerge from the raytrace; "
+        f"I_obs ~ g^3 T(r)^4, g = Doppler x sqrt(1 - r_s/r), "
+        f"g in [{gr['g_min']:.2f}, {gr['g_max']:.2f}] (beaming asymmetry);",
+        f"T(r) Shakura-Sunyaev; hue = blackbody at g*T(r) tonemapped into the visual "
+        f"band (true disk peaks in EUV); r_s = {fmt(rs_au, 3)} AU for "
+        f"M_BH = {fmt(m_solar)} M_sun.",
+    ]
     caption_lines = [
         f"OBJ_ID: {obj_id if obj_id is not None else 'unknown'}    z = {z:.4f}    "
         f"lookback {Planck18.lookback_time(z).to_value('Gyr'):.2f} Gyr    "
@@ -2851,25 +3035,25 @@ def render_quasar_scene(context: dict, output_path: Path, obj_id: int | None,
         f"M_BH = {fmt(m_solar)} M_sun   L_bol = {fmt(l_bol)} erg/s   "
         f"Edd ratio = {fmt(context.get('edd_ratio', float('nan')))}   "
         f"E(B-V) ~ {fmt(context.get('ebv', float('nan')), 2)} (SMC)",
-        f"Disk: T(r) = [3GM.Mdot/(8 pi sigma r^3)]^(1/4), T(ISCO) ~ "
-        f"{fmt(t_isco / 1e3, 3)}e3 K (peaks in EUV; optical light is outer disk)",
-        f"BLR radius ~ {fmt(r_blr_cm / 1.496e13 / 86400.0, 3)} light-days (Bentz 2009)   "
-        f"torus ~ {fmt(r_torus_in / 3.0857e18, 2)} pc   "
+        *gr_lines,
+        f"Context panel: T(ISCO) ~ {fmt(cap['t_isco'] / 1e3, 3)}e3 K; "
+        f"BLR ~ {fmt(cap['r_blr_cm'] / 1.496e13 / 86400.0, 3)} light-days (Bentz 2009); "
+        f"torus ~ {fmt(cap['r_torus_in'] / 3.0857e18, 2)} pc; "
         f"efficiency eta = {efficiency}",
-        ("BAL wind: width %.0f km/s" % max(t["width_km_s"] for t in bal_troughs))
-        if bal_troughs else "no BAL-like trough detected",
-        "Hues: blackbody colors via CIE 1931 2-deg CMFs -> sRGB; ionization-graded "
-        "BLR/NLR; SMC reddening applied. Log-stretched artistic rendition, "
-        "not to scale.",
+        ("BAL wind: width %.0f km/s" % cap["bal_width"]) if cap["bal"]
+        else "no BAL-like trough detected",
+        "Hues: CIE 1931 blackbody colors -> sRGB; SMC reddening applied; "
+        "log-stretched artistic rendition, not to scale.",
     ]
     if assumed:
         caption_lines.insert(0, "assumed: " + "; ".join(assumed))
-    fig.text(0.5, 0.205, "\n".join(caption_lines), ha="center", va="top",
+    fig.text(0.5, 0.155, "\n".join(caption_lines), ha="center", va="top",
              fontsize=8.2, color="#c9d2e0", family="monospace")
-    fig.text(0.5, 0.025, "Euclid NISP quasar workbench — physically-motivated rendering",
+    fig.text(0.5, 0.015, "Euclid NISP quasar workbench — GR ray-traced rendering",
              ha="center", fontsize=8, color="#6b7688", style="italic")
     fig.savefig(output_path, dpi=150, facecolor=fig.get_facecolor())
     plt.close(fig)
+
 
 
 def _write_csv(path: Path, rows: list[dict]) -> None:

@@ -128,7 +128,7 @@ it writes are numbered so they read like a story:
 | `02_snr_quality.png` | How trustworthy the data is, bin by bin. Where this dips, the instrument was struggling, and the tool ignores those parts |
 | `06_template_match.png` | The classification "report card": how well a known quasar template fits compared with star templates, at every possible redshift |
 | `vis_cutout.png` | An actual photograph of your quasar taken by Euclid's visible-light camera |
-| `quasar_artistic_render.png` | A painting of the quasar's disc, torus and clouds, coloured using the physics derived from your spectrum |
+| `quasar_artistic_render.png` | A physically ray-traced view of the quasar: the top panel traces real light rays through curved spacetime around the black hole (the black shadow, the bent-over far side of the disk and the Doppler-bright side all come from Einstein's equations, not from painting), the bottom panel shows the surrounding clouds and host |
 | `emission_line_measurements.csv` | The measured fingerprint lines: how bright, how wide, which element |
 | `line_redshift_consistency.csv` | A cross-check: each line voted on the redshift *independently*. If they disagree wildly, be suspicious |
 | `quasar_derived_properties.csv` | The headline physics: black-hole mass, accretion rate, dust, bolometric luminosity |
