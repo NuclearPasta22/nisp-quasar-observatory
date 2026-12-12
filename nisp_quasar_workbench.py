@@ -27,6 +27,13 @@ python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 \
 python nisp_quasar_workbench.py tile1.fits tile2.fits \
     --batch-verify verified_quasar_obj_ids.txt
 
+# Screen one quasar for foreground absorber systems (deflector/lens candidates)
+python nisp_quasar_workbench.py tile_spectra.fits.gz --obj-id 123456789 \
+    --match-templates --lens-screen
+
+# Batch search for close quasar pairs = candidate strongly lensed quasars
+python nisp_quasar_workbench.py tile1.fits tile2.fits --lens-pairs
+
 The default native Euclid scaling is applied:
   SIGNAL * 1e-16 erg s-1 cm-2 Angstrom-1
   sqrt(VAR) * 1e-16 erg s-1 cm-2 Angstrom-1
@@ -57,8 +64,10 @@ from typing import Iterable
 
 import numpy as np
 import matplotlib.pyplot as plt
+from astropy.coordinates import SkyCoord
 from astropy.cosmology import Planck18
 from astropy.io import fits
+import astropy.units as u
 from scipy.ndimage import median_filter, percentile_filter
 from scipy.optimize import curve_fit
 from scipy.signal import find_peaks, savgol_filter
@@ -814,6 +823,21 @@ def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 9.
         curve_z = z_values
         curve = curves[q["template"]]
 
+    alternatives: list[dict] = []
+    if curve is not None and q is not None:
+        minima = []
+        for i in range(1, curve.size - 1):
+            if not (np.isfinite(curve[i]) and curve[i] <= curve[i - 1]
+                    and curve[i] <= curve[i + 1]):
+                continue
+            zi = float(z_values[i])
+            if abs(zi - q["redshift"]) <= 0.02:
+                continue
+            if curve[i] <= q["chi2_reduced"] + 25.0:
+                minima.append((float(curve[i]), zi))
+        minima.sort()
+        alternatives = [{"redshift": zi, "chi2_reduced": c2} for c2, zi in minima[:3]]
+
     match_warnings: list[str] = []
     if q is not None and q["redshift"] > 5.0:
         match_warnings.append(
@@ -842,6 +866,7 @@ def match_templates(specs: list[Spectrum], z_min: float = 0.0, z_max: float = 9.
         "chi2_curve_z": curve_z,
         "chi2_curve": curve,
         "warnings": match_warnings,
+        "alternative_redshifts": alternatives,
         "n_bins": n_good_total,
         "n_spectra": len(prepared),
     }
@@ -869,6 +894,11 @@ def print_template_match_summary(summary: dict) -> None:
           f"({summary['n_bins']} good bins in {summary['n_spectra']} spectrum(s))")
     for warning in summary.get("warnings", ()):
         print(f"  WARNING: {warning}")
+    if summary.get("alternative_redshifts"):
+        print("  alternative redshift solutions (multiple systems in one spectrum "
+              "can indicate a lensed/superposed source):")
+        for alt in summary["alternative_redshifts"]:
+            print(f"    z={alt['redshift']:.4f}  chi2_red={alt['chi2_reduced']:.2f}")
 
 
 def make_template_match_plot(specs: list[Spectrum], summary: dict, output_path: Path,
@@ -1030,6 +1060,306 @@ def run_batch_verification(args, output_dir: Path) -> int:
         more = " ..." if len(misses) > 20 else ""
         print(f"  not recovered ({len(misses)}): {preview}{more}")
     print(f"\nPer-object results written to {output_dir / 'batch_template_verification.csv'}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Gravitational-lens screening: foreground absorbers and close quasar pairs
+# ---------------------------------------------------------------------------
+
+# Narrow absorption systems typical of intervening/deflector galaxies, with
+# (rest wavelength, relative weight). Weights follow the oscillator-strength
+# driven doublet ratios.
+_LENS_ABSORBERS = (
+    ("Mg II", ((2796.35, 2.0), (2803.53, 1.0))),
+    ("Fe II", ((2586.65, 1.0), (2600.17, 1.2))),
+    ("Mg I", ((2852.96, 1.0),)),
+    ("Ca II H&K", ((3934.78, 2.0), (3969.59, 1.0))),
+    ("Na D", ((5889.95, 1.0), (5895.92, 0.7))),
+)
+
+# Reliability prior per system, used to order candidates when the same
+# observed absorption line could belong to several systems (e.g. the classic
+# Mg II <-> Na D doublet-separation alias).
+_SYSTEM_PRIOR = {"Mg II": 3.0, "Fe II": 2.5, "Ca II H&K": 2.5,
+                 "Mg I": 1.2, "Na D": 1.0}
+
+_ARCSEC_PER_RAD = 206264.806247
+
+
+def einstein_radius_arcsec(z_lens: float, z_source: float | None,
+                           sigma_kms: float) -> float | None:
+    """Singular-isothermal-sphere Einstein radius (arcsec) for a deflector of
+    velocity dispersion sigma_kms lensing a source at z_source."""
+    if z_source is None or not (z_source > z_lens > 0.0):
+        return None
+    d_s = Planck18.angular_diameter_distance(z_source).value
+    d_ls = Planck18.angular_diameter_distance_z1z2(z_lens, z_source).value
+    if not (d_s > 0 and np.isfinite(d_ls)):
+        return None
+    return 4.0 * math.pi * (sigma_kms / C_KMS) ** 2 * (d_ls / d_s) * _ARCSEC_PER_RAD
+
+
+def detect_foreground_absorbers(spec: Spectrum, z_qso: float | None,
+                                min_snr: float = 6.0,
+                                core_min_sigma: float = 3.0) -> list[dict]:
+    """Matched-filter search for narrow foreground absorption systems
+    (Mg II, Fe II, Mg I, Ca II H&K, Na D) at z_abs < z_qso: the spectroscopic
+    signature of a possible intervening deflector galaxy along the sightline.
+
+    The core depth is the mean of the three deepest bins in each component
+    window (narrow absorbers are unresolved at R~600, so a window MEAN would
+    dilute them). Candidates whose bluest component coincides with an already
+    accepted, higher-priority system are rejected as aliases (one observed
+    line, one explanation)."""
+    p = _match_prepare_spec(spec)
+    if p is None:
+        return []
+    wl, fl, sig = p
+    kernel = min(201, (wl.size // 2) * 2 + 1)
+    cont = median_filter(fl, size=kernel, mode="nearest")
+    depth = (cont - fl) / sig
+    usable = (cont > 0.05) & np.isfinite(depth)
+    lam_lo, lam_hi = float(wl.min()), float(wl.max())
+    z_ceil = (z_qso - 0.03) if z_qso is not None else 9.0
+
+    candidates = []
+    for system, comps in _LENS_ABSORBERS:
+        rest_max = max(r for r, _ in comps)
+        rest_min = min(r for r, _ in comps)
+        z_lo = max(0.01, lam_lo / rest_max - 1.0)
+        z_hi = min(z_ceil, lam_hi / rest_min - 1.0)
+        if z_hi <= z_lo:
+            continue
+        best = None
+        for z_abs in np.arange(z_lo, z_hi, 0.001):
+            depths = []
+            weights = []
+            ok = True
+            for rest, weight in comps:
+                center = rest * (1.0 + z_abs)
+                half = center * 700.0 / C_KMS
+                use = usable & (wl >= center - half) & (wl <= center + half)
+                if int(use.sum()) < 3:
+                    ok = False
+                    break
+                top3 = np.sort(depth[use])[::-1][:3]
+                depths.append(float(np.mean(top3)))
+                weights.append(weight)
+            if not ok:
+                continue
+            blue = depths[0]
+            if blue < core_min_sigma:
+                continue
+            if len(depths) > 1 and min(depths[1:]) < 0.25 * blue:
+                continue
+            flank = 0.0
+            c0 = comps[0][0] * (1.0 + z_abs)
+            for shift in (-2000.0, 2000.0):
+                c = c0 * (1.0 + shift / C_KMS)
+                use = usable & (wl >= c - c0 * 400.0 / C_KMS) \
+                    & (wl <= c + c0 * 400.0 / C_KMS)
+                if int(use.sum()) >= 2:
+                    flank = max(flank, float(np.mean(depth[use])))
+            if blue < flank + 1.0:
+                continue
+            snr = float(sum(w * d for w, d in zip(weights, depths))
+                        / math.sqrt(sum(w * w for w in weights) / 3.0))
+            if snr < min_snr:
+                continue
+            if best is None or snr > best["snr"]:
+                best = {"system": system, "z_abs": float(z_abs), "snr": snr,
+                        "core_depth_sigma": blue, "n_components": len(comps)}
+        if best is not None:
+            best["priority"] = best["snr"] * _SYSTEM_PRIOR.get(system, 1.0)
+            best["blue_obs_a"] = comps[0][0] * (1.0 + best["z_abs"])
+            candidates.append(best)
+
+    kept = []
+    for cand in sorted(candidates, key=lambda r: r["priority"], reverse=True):
+        alias = False
+        for other in kept:
+            dv = C_KMS * abs(cand["blue_obs_a"] - other["blue_obs_a"]) \
+                / (0.5 * (cand["blue_obs_a"] + other["blue_obs_a"]))
+            if dv < 800.0:
+                alias = True
+                break
+        if not alias:
+            kept.append(cand)
+
+    for row in kept:
+        for sigma in (180.0, 230.0, 280.0):
+            t = einstein_radius_arcsec(row["z_abs"], z_qso, sigma)
+            key = f"theta_e_{int(sigma)}kms_arcsec"
+            row[key] = t if t is not None else ""
+    return kept
+
+
+def print_lens_screen(rows: list[dict], z_qso: float, obj_id: int | None) -> None:
+    name = f"OBJ_ID {obj_id}" if obj_id is not None else "object"
+    print(f"\nForeground-absorber lens screen ({name}, z_qso = {z_qso:.4f}):")
+    if not rows:
+        print("  no significant narrow absorption systems found (S/N >= 6, "
+              "z_abs < z_qso); no absorption-selected lens candidate")
+        return
+    for row in rows:
+        print(f"  {row['system']:<10s} z_abs={row['z_abs']:.4f}  "
+              f"S/N={row['snr']:.1f}  depth={row['core_depth_sigma']:.1f} sigma")
+        agreeing = [r for r in rows
+                    if r is not row
+                    and C_KMS * abs(r["z_abs"] - row["z_abs"])
+                    / (1.0 + 0.5 * (r["z_abs"] + row["z_abs"])) < 800.0]
+        if agreeing:
+            names = ", ".join(sorted(r["system"] for r in agreeing))
+            print(f"    -> consistent with {names} at the same redshift: "
+                  "multi-line foreground system")
+        for sigma in (180.0, 230.0, 280.0):
+            t = einstein_radius_arcsec(row["z_abs"], z_qso, sigma)
+            if t is not None:
+                print(f"    -> if this is the deflector: expected theta_E = {t:.2f}\" "
+                      f"(SIS, sigma_v={sigma:.0f} km/s, z_s={z_qso:.3f})")
+    print("  LENS CANDIDATE (absorption-selected): check VIS/NIR imaging at this "
+          "position for multiple images or an arc, and cross-match with the Euclid "
+          "DR1 strong-lens catalogues (ECLIPSE; lensed-quasar pair searches).")
+
+
+def _line_contrast(p: tuple[np.ndarray, np.ndarray, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    wl, fl, _ = p
+    kernel = min(201, (wl.size // 2) * 2 + 1)
+    cont = median_filter(fl, size=kernel, mode="nearest")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        c = fl / cont
+    c = np.where(np.isfinite(c), np.clip(c, 0.0, 10.0), 1.0)
+    return wl, c
+
+
+def _pair_spectrum_correlation(spec_a: Spectrum, spec_b: Spectrum) -> float | None:
+    """Pearson correlation of the continuum-normalized (line-contrast) spectra
+    of two quasars: high for two images of the same lensed source."""
+    pa, pb = _match_prepare_spec(spec_a), _match_prepare_spec(spec_b)
+    if pa is None or pb is None:
+        return None
+    wla, ca = _line_contrast(pa)
+    wlb, cb = _line_contrast(pb)
+    if wlb[0] > wla[-1] or wlb[-1] < wla[0]:
+        return None
+    cb_on_a = np.interp(wla, wlb, cb)
+    use = (wla >= max(wla[0], wlb[0])) & (wla <= min(wla[-1], wlb[-1]))
+    if int(use.sum()) < 100:
+        return None
+    x, y = ca[use], cb_on_a[use]
+    if x.std() == 0 or y.std() == 0:
+        return None
+    return float(np.corrcoef(x, y)[0, 1])
+
+
+def make_lens_pair_plot(entry_a: dict, entry_b: dict, pair: dict,
+                        output_path: Path) -> None:
+    fig, ax = plt.subplots(figsize=(10, 5))
+    for entry, color in ((entry_a, "#1f77b4"), (entry_b, "#d62728")):
+        p = _match_prepare_spec(entry["spec"])
+        if p is None:
+            continue
+        wl, contrast = _line_contrast(p)
+        ax.plot(wl, contrast, color=color, lw=0.8, alpha=0.85,
+                label=f"{entry['obj_id']} (z={entry['z']:.4f})")
+    ax.set_ylim(0.0, 4.0)
+    ax.set_xlabel("observed wavelength (Angstrom)")
+    ax.set_ylabel("flux / continuum")
+    corr = pair["spectral_correlation"]
+    corr_txt = f"{corr:.3f}" if corr != "" else "n/a"
+    ax.set_title(f"Candidate lensed quasar pair: sep={pair['separation_arcsec']:.2f}\", "
+                 f"dv={pair['delta_v_km_s']:.0f} km/s, spectral r={corr_txt}")
+    ax.legend(fontsize=9)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+
+
+def run_lens_pair_search(args, output_dir: Path) -> int:
+    """Batch mode mirroring the Euclid DR1-Foundation lensed-quasar search:
+    template-match every OBJ_ID in the tiles, then flag close pairs
+    (0.1-4 arcsec, consistent redshifts, matching spectra) as candidate
+    strongly lensed quasars whose images can be compared spectrum-to-spectrum."""
+    index = index_obj_ids(args.fits_files)
+    print(f"Indexed {len(index)} unique OBJ_IDs; template-matching each spectrum...")
+    entries = []
+    for n, (oid, fname) in enumerate(sorted(index.items()), 1):
+        try:
+            spec = read_euclid_spectrum(
+                fname, oid, None, args.flux_scale,
+                quality_min=args.quality_min, reject_mask_bits=args.reject_mask_bits)
+            _, summary = match_templates([spec], args.z_min, args.z_max,
+                                         args.match_z_step)
+            q, s = summary["best_quasar"], summary["best_star"]
+            z = None
+            if q is not None and (summary["classification"] == "QUASAR"
+                                  or (summary["classification"] == "AMBIGUOUS"
+                                      and (s is None or q["chi2_reduced"] < s["chi2_reduced"]))):
+                z = q["redshift"]
+            entries.append({"obj_id": oid, "file": Path(fname).name, "spec": spec,
+                            "class": summary["classification"], "z": z})
+        except Exception as exc:
+            print(f"WARNING: {oid} skipped: {exc}", file=sys.stderr)
+        if n % 50 == 0:
+            print(f"  ...{n}/{len(index)}")
+    _write_csv(output_dir / "lens_pair_objects.csv",
+               [{k: v for k, v in e.items() if k != "spec"} for e in entries])
+
+    quasars = [e for e in entries if e["z"] is not None
+               and e["spec"].ra is not None and e["spec"].dec is not None]
+    namb = sum(1 for e in quasars if e["class"] == "AMBIGUOUS")
+    print(f"Classified {len(entries)} objects; {len(quasars)} have quasar "
+          f"redshifts and usable positions"
+          + (f" ({namb} borderline AMBIGUOUS, kept on quasar-favored chi2)" if namb else "")
+          + ".")
+
+    pairs = []
+    for i in range(len(quasars)):
+        for j in range(i + 1, len(quasars)):
+            a, b = quasars[i], quasars[j]
+            sep = SkyCoord(a["spec"].ra * u.deg, a["spec"].dec * u.deg).separation(
+                SkyCoord(b["spec"].ra * u.deg, b["spec"].dec * u.deg)).arcsec
+            if not 0.1 <= sep <= 4.0:
+                continue
+            dv = C_KMS * abs(a["z"] - b["z"]) / (1.0 + 0.5 * (a["z"] + b["z"]))
+            if dv > 1000.0:
+                continue
+            corr = _pair_spectrum_correlation(a["spec"], b["spec"])
+            pairs.append({
+                "obj_id_1": a["obj_id"], "obj_id_2": b["obj_id"],
+                "separation_arcsec": float(sep),
+                "z_1": a["z"], "z_2": b["z"], "delta_v_km_s": float(dv),
+                "spectral_correlation": corr if corr is not None else "",
+                "status": "CANDIDATE_LENS_PAIR"
+                if (corr is not None and corr >= 0.85) else "QUASAR_PAIR",
+            })
+    pairs.sort(key=lambda r: (r["status"] != "CANDIDATE_LENS_PAIR",
+                              -(r["spectral_correlation"]
+                                if r["spectral_correlation"] != "" else -1)))
+    _write_csv(output_dir / "lens_pairs.csv", pairs)
+
+    flagged = [p for p in pairs if p["status"] == "CANDIDATE_LENS_PAIR"]
+    print("\nQuasar-pair lens search (0.1-4\", |dv| < 1000 km/s, r >= 0.85):")
+    if not pairs:
+        print("  no close quasar pairs found in this data")
+    for p in pairs[:20]:
+        corr_txt = (f"{p['spectral_correlation']:.3f}"
+                    if p["spectral_correlation"] != "" else "n/a")
+        print(f"  {p['status']}: sep={p['separation_arcsec']:.2f}\"  "
+              f"z={p['z_1']:.4f}/{p['z_2']:.4f}  dv={p['delta_v_km_s']:.0f} km/s  "
+              f"spec-corr={corr_txt}")
+    for n, p in enumerate(flagged[:5], 1):
+        ea = next(e for e in entries if e["obj_id"] == p["obj_id_1"])
+        eb = next(e for e in entries if e["obj_id"] == p["obj_id_2"])
+        make_lens_pair_plot(ea, eb, p, output_dir / f"07_lens_pair_{n}.png")
+    if flagged:
+        print("\nCURIOS SCIENCE RESULT: candidate strongly lensed quasar pair - "
+              "the two spectra are consistent with two images of the same source. "
+              "See 07_lens_pair_*.png for the image-to-image spectral comparison, "
+              "and check the VIS imaging for the deflector galaxy between the images.")
+    print(f"\nResults written to {output_dir / 'lens_pairs.csv'} "
+          "and lens_pair_objects.csv")
     return 0
 
 
@@ -2363,6 +2693,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="Batch mode: verify a list of known quasar OBJ_IDs (one per line, "
                              "# comments allowed) against the supplied FITS tiles and report "
                              "quasar recovery accuracy; skips single-object analysis")
+    parser.add_argument("--lens-screen", action="store_true",
+                        help="Search the spectrum for narrow foreground absorption systems "
+                             "(Mg II, Mg I, Ca II H&K, Na D) at z_abs < z_qso: a spectroscopic "
+                             "deflector/lens candidate; estimates expected Einstein radii "
+                             "(needs --z or --match-templates)")
+    parser.add_argument("--lens-pairs", action="store_true",
+                        help="Batch mode: template-match every OBJ_ID in the tiles and flag close "
+                             "quasar pairs (0.1-4 arcsec, matching redshift and spectra) as "
+                             "candidate strongly lensed quasars; skips single-object analysis")
     parser.add_argument("--z-min", type=float, default=0.0)
     parser.add_argument("--z-max", type=float, default=9.0)
     parser.add_argument("--z-step", type=float, default=0.002)
@@ -2412,6 +2751,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.batch_verify:
         return run_batch_verification(args, output_dir)
+    if args.lens_pairs:
+        return run_lens_pair_search(args, output_dir)
 
     specs = []
     for filename in args.fits_files:
@@ -2464,6 +2805,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"WARNING: redshift scan failed: {exc}", file=sys.stderr)
 
+    match_summary = None
     if args.match_templates:
         templates = embedded_templates()
         if args.template_dir:
@@ -2492,6 +2834,31 @@ def main(argv: list[str] | None = None) -> int:
                       "(re-run with --z for line fits and derived properties).")
         except Exception as exc:
             print(f"WARNING: template matching failed: {exc}", file=sys.stderr)
+
+    lens_screen_ran = False
+    if args.lens_screen:
+        z_qso = args.z
+        if z_qso is None and match_summary is not None \
+                and match_summary.get("best_quasar") is not None:
+            mq, ms = match_summary["best_quasar"], match_summary.get("best_star")
+            if match_summary.get("classification") == "QUASAR" or (
+                    match_summary.get("classification") == "AMBIGUOUS"
+                    and (ms is None or mq["chi2_reduced"] < ms["chi2_reduced"])):
+                z_qso = mq["redshift"]
+                print(f"\nUsing template-match redshift z={z_qso:.4f} for the lens screen.")
+        if z_qso is None:
+            print("WARNING: --lens-screen needs --z or --match-templates; skipped.",
+                  file=sys.stderr)
+        else:
+            try:
+                absorbers = []
+                for spec in specs:
+                    absorbers.extend(detect_foreground_absorbers(spec, z_qso))
+                _write_csv(output_dir / "lens_absorbers.csv", absorbers)
+                print_lens_screen(absorbers, z_qso, specs[0].obj_id)
+                lens_screen_ran = True
+            except Exception as exc:
+                print(f"WARNING: lens screening failed: {exc}", file=sys.stderr)
 
     if args.z is not None:
         dl_cm = float(Planck18.luminosity_distance(args.z).to("cm").value)
@@ -2554,6 +2921,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.match_templates:
         print("  template_matches.csv")
         print("  06_template_match.png")
+    if lens_screen_ran:
+        print("  lens_absorbers.csv")
+    if args.lens_pairs:
+        print("  lens_pairs.csv")
+        print("  lens_pair_objects.csv")
     print("  spectrum_bins.csv")
     return 0
 

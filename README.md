@@ -162,6 +162,59 @@ python nisp_quasar_workbench.py tile1.fits tile2.fits \
 Per-object results (classification, best redshift, chi2, recovered flag) are
 written to `batch_template_verification.csv`.
 
+## Gravitational-lens screening (`--lens-screen`, `--lens-pairs`)
+
+Euclid DR1 already contains dedicated strong-lens science: the DR1-Foundation
+lensed-quasar search selected close quasar pairs with 0.1-4" separations and
+similar colours (26 candidates: 23 doubles, 3 quads; SIE Einstein radii
+0.21-2.64", median ~1.01"; median source z ~ 1.81, deflectors z_d ~ 0.33-1.12),
+and the ECLIPSE collaboration published ~24,000 strong-lens candidates from
+DR1 imaging. A spectrum that isolates features of the foreground galaxy is the
+natural complement: it pins down the deflector redshift, which imaging colour
+selection cannot. This workbench implements the two spectroscopic routes:
+
+**Absorber route (single object, `--lens-screen`).** Scans the observed spectrum
+for foreground absorption systems - Mg II 2796/2804, Fe II 2587/2600, Mg I
+2853, Ca II H&K 3934/3970, Na D 5890/5896 - using matched filters on a
+median-filter continuum. A system is kept only if it survives doublet
+structure checks (deep blue component, weaker red component, absorption
+flanks returning to continuum) and greedy de-aliasing (one observed line,
+one explanation: this kills the classic Mg II <-> Na D doublet-separation
+alias). For each system it reports z_abs, S/N, whether independent systems
+agree on the same z_abs (multi-line foreground system = strong evidence),
+and the expected Einstein radius theta_E for SIS deflectors of sigma_v =
+180/230/280 km/s at that z_abs, using Planck18 angular-diameter distances.
+If the pipeline classifies the source as a quasar, a detected foreground
+system is flagged as an absorption-selected LENS CANDIDATE.
+
+**Pair route (batch, `--lens-pairs`).** Mirrors the DR1-Foundation search:
+template-match every OBJ_ID in the tiles, then flag quasar pairs with
+0.1-4" separations and |dv| < 1000 km/s. A Pearson correlation of the
+line-contrast spectra >= 0.85 upgrades the pair to CANDIDATE_LENS_PAIR - two
+images of the same source - and a comparison plot (07_lens_pair_N.png) is
+written so the two spectra can be compared image-to-image. That case is
+announced as a curious science result. Borderline AMBIGUOUS classifications
+are still admitted with quasar-favoured chi2, because the separation, velocity
+and spectral-correlation cuts do the real filtering.
+
+Honest wavelength limits: NISP covers 0.92-1.85 um, so Mg II absorption is
+visible only for z_abs >= 2.29, Ca II H&K for z_abs >= 1.34 and Na D for
+z_abs >= 0.56; most DR1 lens deflectors at z_d ~ 0.3-1.1 therefore show **no**
+absorption in NISP and the pair route (or a VIS-data implementation) is the
+main discovery channel. Morphological lens finding (arcs, multiple images) and
+ML candidate classification are imaging problems and are deliberately out of
+scope here; the suggested workflow is to run `--lens-screen`/`--lens-pairs` on
+spectra of ECLIPSE or DR1-pair candidates to measure or reject deflector
+redshifts spectroscopically.
+
+```bash
+# single-object absorber screen (after template matching gives the source z)
+python nisp_quasar_workbench.py tile.fits --obj-id <ID> --match-templates --lens-screen
+
+# batch close-quasar-pair search across tiles
+python nisp_quasar_workbench.py tile1.fits tile2.fits --lens-pairs
+```
+
 ## Host-galaxy science (roadmap)
 
 At higher redshift the quasar spectrum alone cannot constrain the host: the
