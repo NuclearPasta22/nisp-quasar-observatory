@@ -166,6 +166,8 @@ python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
 | `snr_survey_catalogue.csv` | The full 17 500-object population sample (object_id, z, ESA `spe_cont_snr`, primary defining line at that z) |
 | `snr_survey_objects.csv` | The 70 re-measured spectra: workbench per-bin S/N, continuum-detected flag, median flux, H_E (AB) |
 | `euclid_q1_snr_survey_sample/` | 10 of the 70 downloaded spectra (rest re-fetchable with the command above) |
+| `faint_tail_inspection.png` | Separate inspection of the very faintest detected continua (the 10$^{-2}$ S/N decade at H≈22): zoom of that region plus each object's raw spectrum, error band, 20-bin boxcar and expected line marker. Built by `make_faint_tail_figure.py <run_dir>` |
+| `make_faint_tail_figure.py` | The script that builds the inspection figure from a survey run directory |
 
 **The three headline findings (all visible in the figure):**
 
@@ -192,6 +194,16 @@ python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
    what its slitless spectra can currently *deliver* is the roadmap: deeper
    combined extractions (DR2's planned deeper visits) and BGS coverage move
    the walls in panel C.
+
+**What the faint-tail inspection shows** (`faint_tail_inspection.png`): the
+five objects in the 10$^{-2}$ S/N decade are, in practice, information-free
+extractions. Even a 20-bin boxcar shows no emission bump at the expected
+defining line (best cases: Hα at +1.75σ for z=0.99, Mg II at +1.35σ for
+z=3.47; the z=7.67 object's line window is *negative*), and for two of them
+the quality flags masked out the line region entirely (only ~100 of 531 bins
+survive). Their ESA catalogue S/N (0.4-0.9) is not reproducible from the
+delivered pixels. These five set the practical floor of the Q1 SPE quasar
+sample: template matches with essentially no measurable spectral content.
 
 Caveats carried in the figure itself: ESA `spe_cont_snr` can be line-inflated;
 the workbench re-measurement (with a 5% systematic noise floor) runs
