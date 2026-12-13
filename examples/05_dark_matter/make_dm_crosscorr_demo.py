@@ -1034,10 +1034,12 @@ ax_x.text(0.98, 0.97,
           bbox=dict(boxstyle="round", fc="white", ec="#999999", alpha=0.9))
 
 zb = np.linspace(0.3, 3.2, 40)
+st_max = 0.0
 for mh, col in [(1e12, "#8d6e63"), (10 ** 12.5, "#455a64"), (1e13, "#263238")]:
     rr_h = (3.0 * mh / (4.0 * np.pi * rho_m)) ** (1.0 / 3.0)
     sig_h = float(sigma_R(rr_h)[0]) * np.sqrt(A_norm)
     bb = [st_bias(DELTA_CRIT / (sig_h * D_z(zz) / D0)) for zz in zb]
+    st_max = max(st_max, max(bb))
     lab = rf"$10^{{{np.log10(mh):.0f}}}$" if mh != 10 ** 12.5 else r"$10^{12.5}$"
     ax_b.plot(zb, bb, ":", color=col, lw=1.2, alpha=0.8,
               label=f"Sheth\u2013Tormen {lab} " + r"$h^{-1}M_\odot$")
@@ -1063,7 +1065,10 @@ ax_b.set_title("Three bias routes: auto, galaxy-cross, lensing-cross",
                fontsize=11)
 ax_b.legend(loc="upper left", fontsize=8, framealpha=0.9)
 ax_b.set_xlim(0.2, 3.3)
-ax_b.set_ylim(0.5, 5.5)
+b_ytop = max(st_max, b_qgal + b_qgal_err, b_qq_ref * 1.12,
+             max(bv + be for _, _, bv, be in LIT_BIAS))
+ax_b.set_ylim(min(b_qk - b_qk_err, 0.0) - 0.1, b_ytop * 1.08)
+ax_b.axhline(0.0, color="#999999", lw=0.7, ls=":")
 
 fig.suptitle("Euclid Q1 quasars as dark-matter tracers: autocorrelation vs "
              "galaxy-cross vs CMB-lensing-cross bias (Han et al. 2019 "
