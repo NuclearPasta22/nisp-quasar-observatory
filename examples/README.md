@@ -1,6 +1,6 @@
 # Worked Examples
 
-Four end-to-end walkthroughs of the pipeline in this repository, on **real
+Five end-to-end walkthroughs of the pipeline in this repository, on **real
 Euclid data** (plus one clearly-labelled synthetic lens demonstration), with
 the actual output files committed so you can see exactly what the tool
 produces before running anything.
@@ -291,14 +291,55 @@ Paper anchors: Laurent et al. 2017 (arXiv 1705.04718); Eftekharzadeh et al.
 
 ---
 
+## Example 5 - Quasars as dark-matter tracers: the three-way bias chain (`05_dark_matter/`)
+
+**The question example 4 leaves open:** the autocorrelation bias b = 3.4
+is only ever "something x matter power" - survey systematics inflate it
+silently. This example closes the loop with a three-way bias comparison
+chain on the same 538,806 Q1 quasar candidates: autocorrelation (Phase L,
+upper envelope), cross-correlation with 1,956,737 rank-1 SPE galaxies
+(galaxy-relative), and cross-correlation with the Planck 2015 CMB-lensing
+convergence (absolute - immune to everything the Euclid selection does).
+
+```bash
+cd examples/05_dark_matter
+python make_dm_crosscorr_demo.py <run_dir>   # caches + outputs; Planck lensing products auto-download once
+```
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `dm_crosscorr.png` | w_qk vs flat-sky Limber theory and the Han+19 (eBOSSxPlanck) bias; null-test points; the three-bias comparison |
+| `dm_crosscorr_results.csv` | b_qq = 3.38, b_qgal = 5.22 +- 2.16, b_qkappa = -0.16 +- 1.21 (analytic); Delta-b^2 = 11.4 +- 8.2 systematic excess; galaxy-vs-lensing difference 2.2 sigma (shared SPE selection systematics) |
+| `dm_crosscorr_wtheta.csv` | w(theta) + jackknife errors for all four correlations (qq, qg, gg, qk) |
+
+Built honestly for DR1 depth: the lensing route does not yet *detect* the
+signal (S/N 2.0 on the literature bias) but passes the 8-shift null test
+(chi2/dof = 0.22), validates its kappa-kappa theory against Planck's own
+nlkk data at the 12% level, and demonstrates exactly the pipeline that
+becomes a real absolute-bias measurement at DR2 area (~30x, analytic error
+~ +-0.2). Includes a documented explanation of why the jackknife is a naive
+lower bound for w_qk (kappa modes larger than the patch never resample) and
+why the null test uses the empirical shift-scatter (SPE selection structure
+dominates the quasar map variance). No new dependencies; Planck klm alms
+are synthesised to maps without healpy.
+
+Paper anchors: Han et al. 2019 (arXiv 1809.04196); Geach et al. 2019
+(arXiv 1902.06955); Planck 2015 XV (A&A 594, A15); Risso et al.
+(arXiv 2504.10482).
+
+---
+
 ## Reproducing from scratch
 
 ```bash
 git clone https://github.com/aGnRechter22/nisp-quasar-observatory
 cd nisp-quasar-observatory
 pip install -r requirements_nisp.txt
-# then the commands above; Examples 1, 2 and 4 need network access to
-# eas.esac.esa.int (TAP + cutout + spectrum services)
+# then the commands above; Examples 1, 2, 4 and 5 need network access to
+# eas.esac.esa.int (TAP + cutout + spectrum services) and, for Example 5,
+# the ESA Planck archive (lensing products, downloaded once and cached)
 ```
 
 See the top-level README for the full feature documentation,
