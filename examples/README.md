@@ -170,6 +170,8 @@ python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
 | `make_faint_tail_figure.py` | The script that builds the inspection figure from a survey run directory |
 | `bright_faint_comparison.png` | The confirmed extremes: the 3 photometrically brightest (H_E = 9.9-12.9) and 3 lowest-S/N quasars **per redshift bin**, all re-measured. Two comparison panels plus raw spectra of both tails at low/mid/high z. Built by `make_bright_faint_comparison.py <run_dir>` |
 | `make_bright_faint_comparison.py` + `bright_faint_extremes.csv` | The script and the measured extremes table |
+| `quasar_cosmology.png` | Cosmology from the survey: the full catalogue's demographic history (every rank-1 QSO candidate counted, not a capped sample), comoving number density with Planck18 on z and lookback-time axes, and the flux-limit funnel against constant-luminosity lines. Built by `make_cosmology_demo.py <run_dir>` |
+| `make_cosmology_demo.py` + `quasar_cosmology_counts.csv` | The script and the full-catalogue counts per 0.5 z bin |
 
 **The three headline findings (all visible in the figure):**
 
@@ -219,6 +221,29 @@ in slitless data. Between the tails sits everything the survey measures: the
 instrument delivers usable quasar spectroscopy over a dynamic range of
 ~600 000x in continuum S/N, and the faint tail defines exactly where future
 data releases must push.
+
+**What the cosmology demo shows** (`quasar_cosmology.png`):
+
+1. **The reliable demography peaks at z ≈ 1.75** (10.1 Gyr lookback): the
+   comoving density of Q1 quasar candidates rises from z = 0 to ~12 900
+   deg⁻² Gpc⁻³ at z = 1.75 in the range where SPE redshifts are robust
+   (89% success in 0.9 < z < 1.8, the SPE paper's "target redshift range for
+   cosmology"). This is the tail of the classical quasar-era peak.
+2. **The raw high-z catalogue is spurious-dominated, and cosmology proves
+   it.** The raw counts imply 544 746 z > 6 candidates — but the known
+   number of z > 6 quasars in Q1 is a handful (NISP found exactly one
+   landmark at z = 5.404, Bañados et al. 2025). Comoving volume grows as
+   (1+z)³, so a real luminosity function would *plummet* — flat counts
+   beyond z ≈ 2.5 are single-feature aliases, quantified here for the first
+   time in this form. This is the SPE paper's warning turned into a number.
+3. **The flux-limit funnel is the bridge to quasar cosmology.** The
+   H_E < 22.5 cut selects, at every z, only quasars above a
+   Planck18-computed constant-luminosity line; turning quasars into real
+   standard candles needs the non-linear X-ray–UV relation (Risaliti &
+   Lusso 2019) or Mg II (Bisogni et al. 2018), whose reported >1.5-z
+   Hubble-diagram tension (and its degeneracy with luminosity evolution,
+   arXiv 2504.02040) is exactly what DR2-scale Euclid quasar samples are
+   sized to test.
 
 Caveats carried in the figure itself: ESA `spe_cont_snr` can be line-inflated;
 the workbench re-measurement (with a 5% systematic noise floor) runs
