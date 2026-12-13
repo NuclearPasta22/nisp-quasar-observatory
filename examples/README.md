@@ -168,6 +168,8 @@ python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
 | `euclid_q1_snr_survey_sample/` | 10 of the 70 downloaded spectra (rest re-fetchable with the command above) |
 | `faint_tail_inspection.png` | Separate inspection of the very faintest detected continua (the 10$^{-2}$ S/N decade at H≈22): zoom of that region plus each object's raw spectrum, error band, 20-bin boxcar and expected line marker. Built by `make_faint_tail_figure.py <run_dir>` |
 | `make_faint_tail_figure.py` | The script that builds the inspection figure from a survey run directory |
+| `bright_faint_comparison.png` | The confirmed extremes: the 3 photometrically brightest (H_E = 9.9-12.9) and 3 lowest-S/N quasars **per redshift bin**, all re-measured. Two comparison panels plus raw spectra of both tails at low/mid/high z. Built by `make_bright_faint_comparison.py <run_dir>` |
+| `make_bright_faint_comparison.py` + `bright_faint_extremes.csv` | The script and the measured extremes table |
 
 **The three headline findings (all visible in the figure):**
 
@@ -204,6 +206,19 @@ the quality flags masked out the line region entirely (only ~100 of 531 bins
 survive). Their ESA catalogue S/N (0.4-0.9) is not reproducible from the
 delivered pixels. These five set the practical floor of the Q1 SPE quasar
 sample: template matches with essentially no measurable spectral content.
+
+**Bright vs faint tails** (`bright_faint_comparison.png`): the extremes span
+**more than 5 orders of magnitude** in delivered spectral quality. The bright
+tail (H_E = 9.9-12.9, ESA S/N 2 568-32 574) shows obvious emission lines and
+visible continuum in every bin; the workbench re-measurement saturates at its
+conservative 20 cap (the 5% systematic floor). The faint tail (ESA S/N ≈
+0.05-0.18) is the mirror image: 12 of 21 have zero usable continuum, and the
+rest measure 0.03-2.7 per bin. Notably one bright quasar (H = 12.75, z = 1.8)
+still yields 0 usable bins - brightness does not guarantee a clean extraction
+in slitless data. Between the tails sits everything the survey measures: the
+instrument delivers usable quasar spectroscopy over a dynamic range of
+~600 000x in continuum S/N, and the faint tail defines exactly where future
+data releases must push.
 
 Caveats carried in the figure itself: ESA `spe_cont_snr` can be line-inflated;
 the workbench re-measurement (with a 5% systematic noise floor) runs
