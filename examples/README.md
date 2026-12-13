@@ -1,6 +1,6 @@
 # Worked Examples
 
-Three end-to-end walkthroughs of the pipeline in this repository, on **real
+Four end-to-end walkthroughs of the pipeline in this repository, on **real
 Euclid data** (plus one clearly-labelled synthetic lens demonstration), with
 the actual output files committed so you can see exactly what the tool
 produces before running anything.
@@ -145,13 +145,67 @@ version. Try the same on other classic lenses
 
 ---
 
+## Example 4 - How far can Euclid go? The SNR/instrument-limits survey (`04_snr_survey/`)
+
+**Data:** the *entire* Q1 SPE quasar-candidate catalogue, stratified across
+two 500 objects per redshift bin (17 500 rank-1 QSO candidates with extracted
+spectra, joined to `spectra_source`), plus a stratified subsample of **70 real
+spectra downloaded from the archive and re-measured by this workbench**. This
+is the survey to show colleagues who ask "what can NISP actually deliver on
+quasars?"
+
+```bash
+python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
+```
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `snr_limits_guide.png` | The three-panel guide: **(A)** population S/N(z) - 17 500 objects, binned median + 16-84% band, with the H-alpha target window (0.9 < z < 1.8) and the red-grism line desert (1.88 < z < 3.31) shaded; **(B)** where each defining quasar line (Ly-alpha, C IV, C III], Mg II, [Ne V], [O II], H beta, [O III], H-alpha) crosses the RGS band as z grows; **(C)** the continuum sensitivity ladder - re-measured quasars (orange diamonds, H_E from MER photometry) sitting above the 3.5-sigma disk-galaxy limits of Gabarra et al. 2023, with the Q1 extraction cut (H_E = 22.5) and the EWS NISP 5-sigma depth (~24.4) marked |
+| `snr_survey_catalogue.csv` | The full 17 500-object population sample (object_id, z, ESA `spe_cont_snr`, primary defining line at that z) |
+| `snr_survey_objects.csv` | The 70 re-measured spectra: workbench per-bin S/N, continuum-detected flag, median flux, H_E (AB) |
+| `euclid_q1_snr_survey_sample/` | 10 of the 70 downloaded spectra (rest re-fetchable with the command above) |
+
+**The three headline findings (all visible in the figure):**
+
+1. **S/N(z) is non-monotonic and selection-driven.** Median ESA S/N: 181 at
+   z < 0.9, dropping to ~18 in the H-alpha target window (0.9 < z < 1.8),
+   peaking at ~104 at z = 2.5-3.5, settling ~45-60 beyond. Sensitivity does
+   not improve at z = 2.5-4 - flux-limited selection just picks brighter
+   quasars there. Do not read the curve as an instrument performance curve.
+2. **Half the subsample has no detected continuum** (35/70: median flux <= 0
+   in the red grism; the lines are seen, the continuum is not). This is the
+   Q1 SPE paper's "continuum barely detected at H_E = 21.5" made concrete,
+   and it is the single biggest remaining limitation for host-galaxy and
+   BAL-style continuum work in the red grism.
+3. **Point-like quasars beat the published continuum limits.** The
+   re-measured quasars sit above the Wide-survey 3.5-sigma H = 19.5
+   0.4"-disk curve (Gabarra et al. 2023, A&A 676, A34) - aperture allows
+   point sources to go ~1.2 dex deeper - but they cluster near the
+   extraction cut H_E = 22.5, far shallower than the NISP 5-sigma
+   *photometric* depth (~24.4). The gap between what NISP can *image* and
+   what its slitless spectra can currently *deliver* is the roadmap: deeper
+   combined extractions (DR2's planned deeper visits) and BGS coverage move
+   the walls in panel C.
+
+Caveats carried in the figure itself: ESA `spe_cont_snr` can be line-inflated;
+the workbench re-measurement (with a 5% systematic noise floor) runs
+0.2-0.6x the ESA value; BGS is not in the Q1/DR1 SPE release; VIS has no
+spectroscopy (its depth, I_E ~ 24.5, matters for imaging follow-up).
+
+Paper anchors: Q1 SPE release arXiv 2503.15308; Gabarra et al. 2023
+(A&A 676, A34); Fu et al. 2026 (A&A 711, A285); arXiv 2609.20947.
+
+---
+
 ## Reproducing from scratch
 
 ```bash
 git clone https://github.com/aGnRechter22/nisp-quasar-observatory
 cd nisp-quasar-observatory
 pip install -r requirements_nisp.txt
-# then the commands above; Example 1 and 2 need network access to
+# then the commands above; Examples 1, 2 and 4 need network access to
 # eas.esac.esa.int (TAP + cutout + spectrum services)
 ```
 

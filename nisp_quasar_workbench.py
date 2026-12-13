@@ -1308,6 +1308,348 @@ def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
     print(f"  cutout written: {out_png.name} (+ {out_fits.name})")
     return out_png
 
+# --------------------------------------------------------------------------- #
+# SNR(z) population survey + instrument-limits guide (--snr-survey)            #
+# Grounded in: Euclid Q1 SPE (Le Brun et al. 2025, arXiv 2503.15308;           #
+# red grism 1206-1892 nm, R~500, H_E<22.5 extraction, Halpha flux limit        #
+# 2e-16 erg/s/cm2, 89% success in 0.9<z<1.8); Gabarra et al. 2023 (A&A 676,    #
+# A34: 3.5-sigma continuum limits H=19.5 Wide / 20.8 Deep for 0.4" disks);     #
+# Fu et al. 2026 (A&A 711, A285: J_E<=21.5/H_E<=21.3 Q1 QSO depth);            #
+# Euclid QSO physical properties Q1 paper (arXiv 2609.20947: S/N 47..4).       #
+# --------------------------------------------------------------------------- #
+
+SNR_SURVEY_Z_BINS = [(0.0, 0.9), (0.9, 1.8), (1.8, 2.5), (2.5, 3.5),
+                     (3.5, 5.0), (5.0, 7.0), (7.0, 9.5)]
+SNR_SURVEY_GRISMS = {
+    "RGS": (1.206, 1.892, "red grism (Q1 + DR1 wide/deep)"),
+    "BGS": (0.92, 1.27, "blue grism (deep fields, future releases)"),
+}
+SNR_SURVEY_LINES = [
+    ("Ly\u03b1 1216", 0.1216), ("C IV 1549", 0.1549), ("C III] 1909", 0.1909),
+    ("Mg II 2799", 0.2799), ("[Ne V] 3426", 0.3426), ("[O II] 3727", 0.3727),
+    ("H\u03b2 4861", 0.4861), ("[O III] 5007", 0.5007), ("H\u03b1 6563", 0.6563),
+]
+
+
+def _primary_spe_line(z: float) -> str:
+    """The defining broad/quasar line falling in the NISP red grism at z."""
+    if z < 0.84:
+        return "none in RGS"
+    if z <= 1.88:
+        return "H\u03b1"
+    if z <= 2.23:
+        return "weak/none"
+    if z <= 2.78:
+        return "[O III]"
+    if z <= 3.31:
+        return "[O II]"
+    if z <= 5.76:
+        return "Mg II"
+    if z <= 8.92:
+        return "C III]"
+    return "none in RGS"
+
+
+def _snr_survey_population(release: str, per_bin: int = 2500) -> list[dict]:
+    """Stratified sample of rank-1 QSO candidates with extracted spectra."""
+    rows: list[dict] = []
+    for lo, hi in SNR_SURVEY_Z_BINS:
+        adql = (f"SELECT TOP {int(per_bin)} q.object_id, q.spe_z, q.spe_z_err, "
+                f"q.spe_cont_snr, q.spe_z_rel "
+                f"FROM {release}.spectro_zcatalog_spe_qso_candidates AS q "
+                f"INNER JOIN {release}.spectra_source AS s ON q.object_id = s.source_id "
+                f"WHERE q.spe_rank=1 AND q.spe_z>={lo} AND q.spe_z<{hi} "
+                f"AND q.spe_cont_snr IS NOT NULL ORDER BY q.object_id")
+        rows.extend(_tap_sync_csv(adql, timeout=300))
+    return rows
+
+
+def _snr_survey_h_mags(obj_ids: list[int], release: str,
+                       chunk: int = 25) -> dict[int, float]:
+    """H_E (AB) from {release}.mer_catalogue flux_h_templfit (uJy -> AB)."""
+    out: dict[int, float] = {}
+    ids = [str(int(i)) for i in obj_ids]
+    for k in range(0, len(ids), chunk):
+        part = ",".join(ids[k:k + chunk])
+        adql = (f"SELECT object_id, flux_h_templfit FROM {release}.mer_catalogue "
+                f"WHERE object_id IN ({part}) AND flux_h_templfit > 0")
+        try:
+            for r in _tap_sync_csv(adql, timeout=180):
+                f = float(r["flux_h_templfit"])
+                if f > 0:
+                    out[int(r["object_id"])] = 23.9 - 2.5 * math.log10(f)
+        except Exception as exc:
+            print(f"  WARNING: H_E magnitude lookup failed for a chunk: {exc}",
+                  file=sys.stderr)
+    return out
+
+
+def _snr_survey_pick_subsample(pop: list[dict], n_sub: int,
+                               seed: int = 11) -> list[dict]:
+    """Stratified selection across the z bins, preferring reliable redshifts."""
+    rng = np.random.default_rng(seed)
+    per_bin = max(2, int(math.ceil(n_sub / len(SNR_SURVEY_Z_BINS))))
+    chosen: list[dict] = []
+    for lo, hi in SNR_SURVEY_Z_BINS:
+        rows = [r for r in pop if lo <= float(r["spe_z"]) < hi]
+        if not rows:
+            continue
+
+        def rel_key(r: dict) -> float:
+            v = r.get("spe_z_rel")
+            try:
+                return float(v) if v not in (None, "") else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        rows.sort(key=lambda r: (-rel_key(r), float(r["spe_cont_snr"])))
+        head = rows[:per_bin * 3]
+        rng.shuffle(head)
+        chosen.extend(head[:per_bin])
+    return chosen
+
+
+def _snr_survey_measure(paths: dict[int, Path]) -> list[dict]:
+    """Run the workbench's own per-bin S/N measure on downloaded spectra.
+    Spectra whose median flux is <= 0 (continuum below the noise) are kept as
+    explicit non-detections rather than dropped."""
+    measured: list[dict] = []
+    for oid, path in sorted(paths.items()):
+        try:
+            spec = read_euclid_spectrum(str(path), oid, None, 1.0)
+            prep = _match_prepare_spec(spec)
+            good = spec.good
+            med_flux = float(np.median(spec.flux[good])) if good.sum() else float("nan")
+            if prep is not None:
+                snr = float(np.median(1.0 / prep[2]))
+                nbins = int(prep[0].size)
+            else:
+                snr, nbins = float("nan"), 0
+            measured.append({
+                "object_id": oid,
+                "grism": spec.grism,
+                "n_good_bins": nbins,
+                "pipeline_median_bin_snr": snr,
+                "median_flux_10-16_erg_s_cm2": med_flux,
+                "continuum_detected": prep is not None,
+            })
+        except Exception as exc:
+            print(f"  WARNING: measurement failed for {oid}: {exc}", file=sys.stderr)
+    return measured
+
+
+def _plot_snr_limits_guide(pop: list[dict], measured: list[dict],
+                           h_mags: dict[int, float], out_png: Path,
+                           release: str) -> None:
+    z = np.array([float(r["spe_z"]) for r in pop])
+    snr = np.array([float(r["spe_cont_snr"]) for r in pop])
+    ok = np.isfinite(z) & np.isfinite(snr) & (snr > 0)
+    z, snr = z[ok], snr[ok]
+    use = z.size
+
+    fig, (axA, axB, axC) = plt.subplots(3, 1, figsize=(12.5, 15.0))
+    fig.suptitle(f"Euclid {release.upper()} NISP quasar spectroscopy: "
+                 "how far can we go? (population + instrument limits)",
+                 fontsize=13, fontweight="bold")
+
+    # Panel A: the measured population SNR(z).
+    axA.scatter(z, snr, s=3, alpha=0.18, color="#4878b0", edgecolors="none")
+    if use:
+        axA.set_yscale("log")
+        edges = np.arange(0.0, 9.6, 0.25)
+        mids, meds, p16, p84 = [], [], [], []
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            sel = (z >= lo) & (z < hi)
+            if sel.sum() >= 25:
+                mids.append(0.5 * (lo + hi))
+                meds.append(np.median(snr[sel]))
+                p16.append(np.percentile(snr[sel], 16))
+                p84.append(np.percentile(snr[sel], 84))
+        if mids:
+            mids, meds = np.array(mids), np.array(meds)
+            p16, p84 = np.array(p16), np.array(p84)
+            axA.fill_between(mids, p16, p84, color="#4878b0", alpha=0.18,
+                             label="16-84% of the population")
+            axA.plot(mids, meds, color="#123a6b", lw=2.0,
+                     label="median (binned)")
+    axA.axvspan(0.9, 1.8, color="#2e8b57", alpha=0.10)
+    axA.text(1.35, axA.get_ylim()[1] * 0.6 if use else 100,
+             "H\u03b1 target range\n0.9<z<1.8 (89% success)", ha="center",
+             fontsize=8, color="#1f5c3d")
+    axA.axvspan(1.88, 3.31, color="#b0563c", alpha=0.08)
+    axA.text(2.6, axA.get_ylim()[1] * 0.02 if use else 2,
+             "red-grism line desert\n(H\u03b1 out, Mg II in at z=3.3)",
+             ha="center", fontsize=8, color="#7a3a26")
+    if measured:
+        mz = [m["z"] for m in measured if np.isfinite(m.get("pipeline_median_bin_snr", np.nan))]
+        ms = [m["pipeline_median_bin_snr"] for m in measured
+              if np.isfinite(m.get("pipeline_median_bin_snr", np.nan))]
+        axA.scatter(mz, ms, marker="D", s=42, color="#d9772a", zorder=5,
+                    edgecolors="k", linewidths=0.4,
+                    label="this workbench, re-measured subsample")
+    axA.set_xlabel("spectroscopic redshift z (SPE rank-1 QSO candidates)")
+    axA.set_ylabel("ESA SPE continuum S/N")
+    axA.set_xlim(0, 9.5)
+    axA.legend(fontsize=8, loc="upper right")
+    axA.grid(alpha=0.2)
+
+    # Panel B: where the defining quasar lines land. The grisms are horizontal
+    # wavelength bands; a line is visible where its track crosses the band.
+    axB.axhspan(*SNR_SURVEY_GRISMS["RGS"][:2], color="#d9772a", alpha=0.12)
+    axB.axhspan(*SNR_SURVEY_GRISMS["BGS"][:2], color="#7a5fb5", alpha=0.12)
+    axB.text(0.15, 1.10, "BGS 0.92-1.27 \u03bcm\n(deep fields; not in the\nQ1/DR1 SPE release)",
+             fontsize=7.5, color="#4a3380", va="center")
+    axB.text(0.15, 1.30, "RGS 1.206-1.892 \u03bcm, R\u2248500 (Q1/DR1)",
+             fontsize=8.5, color="#8a4a1e", va="center")
+    for k, (name, lam) in enumerate(SNR_SURVEY_LINES):
+        zlo, zhi = SNR_SURVEY_GRISMS["RGS"][0] / lam - 1.0, \
+            SNR_SURVEY_GRISMS["RGS"][1] / lam - 1.0
+        if zlo < 9.5 and zhi > 0:
+            zz = np.linspace(max(zlo, 0.0), min(zhi, 9.5), 8)
+            axB.plot(zz, [lam * (1 + t) for t in zz], lw=1.6, color="#123a6b")
+            z_end = min(zhi, 9.4)
+            dy = 0.09 * (1 if k % 2 == 0 else -1)
+            axB.text(z_end + 0.08, lam * (1 + z_end) + dy, name,
+                     fontsize=7.5, color="#123a6b", va="center")
+    axB.set_xlabel("redshift z")
+    axB.set_ylabel("observed wavelength [\u03bcm]")
+    axB.set_xlim(0, 9.5)
+    axB.set_ylim(0.6, 2.05)
+    axB.grid(alpha=0.2)
+
+    # Panel C: continuum sensitivity ladder.
+    hmag = np.linspace(15.5, 24.8, 200)
+    for label, h_lim, color in [
+            ("Wide-survey exposure: 3.5\u03c3 continuum at H=19.5\n"
+             "(0.4\u2033 disk galaxies; Gabarra et al. 2023)", 19.5, "#b0563c"),
+            ("Deep exposure: 3.5\u03c3 at H=20.8 (same ref)", 20.8, "#7a5fb5")]:
+        snr_curve = 3.5 * 10 ** (-0.4 * (hmag - h_lim))
+        axC.plot(hmag, snr_curve, lw=1.8, color=color, label=label)
+    axC.axvline(22.5, color="k", ls="--", lw=1.2)
+    axC.text(22.55, 30, "H_E=22.5\nQ1 SPE extraction cut", fontsize=8)
+    axC.axvline(21.5, color="#2e8b57", ls=":", lw=1.4)
+    axC.text(21.55, 8, "J_E\u224821.5 / H_E\u224821.3\nQ1 QSO depth (Fu et al. 2026)",
+             fontsize=8, color="#1f5c3d")
+    axC.axvline(24.4, color="0.5", ls=":", lw=1.2)
+    axC.text(24.45, 8, "NISP 5\u03c3\nphotometry\n(EWS)", fontsize=7.5, color="0.4")
+    pts = [(h_mags[m["object_id"]], m["pipeline_median_bin_snr"])
+           for m in measured
+           if m["object_id"] in h_mags
+           and np.isfinite(m.get("pipeline_median_bin_snr", np.nan))]
+    if pts:
+        axC.scatter([p[0] for p in pts], [p[1] for p in pts], marker="D",
+                    s=40, color="#d9772a", edgecolors="k", linewidths=0.4,
+                    zorder=5, label="re-measured quasars (point sources)")
+    axC.set_yscale("log")
+    axC.set_xlim(15.5, 24.8)
+    axC.set_xlabel("H_E (AB) — MER flux_h_templfit for the subsample")
+    axC.set_ylabel("continuum S/N per bin")
+    axC.legend(fontsize=8, loc="lower left")
+    axC.grid(alpha=0.2)
+    n_undet = sum(1 for m in measured if not m.get("continuum_detected", True))
+    n_meas = len(measured)
+    axC.text(0.985, 0.97,
+             "point-like quasars beat the 0.4\u2033-disk continuum limit;\n"
+             "H\u03b1 flux limit ~2e-16 erg/s/cm2 (Q1 SPE);\n"
+             f"{n_undet}/{n_meas} subsample spectra: continuum undetected\n"
+             "(lines yes, continuum no)\u2014 the faint end where the limit bites;\n"
+             "published Q1 quasar spectra span S/N\u22484-47 (arXiv 2609.20947)",
+             transform=axC.transAxes, ha="right", va="top", fontsize=7.5,
+             bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.9))
+
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    fig.savefig(out_png, dpi=160)
+    plt.close(fig)
+
+
+def run_snr_survey(args, output_dir: Path) -> int:
+    """Population SNR(z) from the SPE QSO catalogue + re-measured subsample,
+    with the defining-line map and the continuum sensitivity ladder."""
+    release = args.release
+    n_sub = int(args.snr_survey or 42)
+    print(f"\nSNR survey ({release}): querying the SPE QSO candidate catalogue "
+          "for the population sample...")
+    try:
+        pop = _snr_survey_population(release)
+    except Exception as exc:
+        print(f"ERROR: population query failed: {exc}", file=sys.stderr)
+        return 2
+    if not pop:
+        print("ERROR: population query returned no rows.", file=sys.stderr)
+        return 2
+    for r in pop:
+        r["primary_line"] = _primary_spe_line(float(r["spe_z"]))
+    _write_csv(output_dir / "snr_survey_catalogue.csv", pop)
+    print(f"  population sample: {len(pop)} rank-1 QSO candidates with extracted "
+          f"spectra (stratified across z bins; snr_survey_catalogue.csv)")
+
+    z = np.array([float(r["spe_z"]) for r in pop])
+    snr = np.array([float(r["spe_cont_snr"]) for r in pop])
+    ok = snr > 0
+    print("  bin             n      median S/N    16-84%")
+    for lo, hi in SNR_SURVEY_Z_BINS:
+        sel = ok & (z >= lo) & (z < hi)
+        if sel.sum():
+            print(f"  {lo:>3.1f}-{hi:<3.1f}   {sel.sum():>6d}   "
+                  f"{np.median(snr[sel]):>10.1f}   "
+                  f"{np.percentile(snr[sel], 16):.1f}-{np.percentile(snr[sel], 84):.1f}")
+
+    print(f"\n  selecting a stratified subsample (~{n_sub}) and downloading "
+          "spectra from the archive...")
+    picks = _snr_survey_pick_subsample(pop, n_sub)
+    ids = [int(r["object_id"]) for r in picks]
+    paths = fetch_dr1_spectra(ids, output_dir / f"euclid_{release}_snr_survey",
+                              release=release)
+    if not paths:
+        print("ERROR: no spectra could be downloaded for the subsample.",
+              file=sys.stderr)
+        return 2
+    print(f"  {len(paths)}/{len(ids)} spectra downloaded; re-measuring with the "
+          "workbench pipeline...")
+    z_by_id = {int(r["object_id"]): float(r["spe_z"]) for r in pop}
+    measured = _snr_survey_measure(paths)
+    for m in measured:
+        m["z"] = z_by_id.get(m["object_id"], float("nan"))
+        m["spe_cont_snr"] = next((float(r["spe_cont_snr"]) for r in pop
+                                  if int(r["object_id"]) == m["object_id"]), np.nan)
+        m["primary_line"] = _primary_spe_line(m["z"])
+    h_mags = _snr_survey_h_mags([m["object_id"] for m in measured], release)
+    for m in measured:
+        m["h_e_ab"] = h_mags.get(m["object_id"], np.nan)
+    _write_csv(output_dir / "snr_survey_objects.csv", measured)
+    ok_meas = [m for m in measured if np.isfinite(m.get("pipeline_median_bin_snr", np.nan))]
+    undet = [m for m in measured if not m.get("continuum_detected", True)]
+    if undet:
+        print(f"  NOTE: {len(undet)}/{len(measured)} subsample spectra have their "
+              "continuum below the noise (median flux <= 0; the red grism sees "
+              "their emission lines, not their continuum) — these are the faint "
+              "end where the instrument limit bites.")
+    if ok_meas:
+        agree = [m["pipeline_median_bin_snr"] / m["spe_cont_snr"]
+                 for m in ok_meas if m["spe_cont_snr"] > 0]
+        med_ratio = float(np.median(agree)) if agree else float("nan")
+        print(f"  measured {len(ok_meas)} spectra; median "
+              f"(workbench S/N) / (SPE S/N) = {med_ratio:.2f}")
+
+    guide = output_dir / "snr_limits_guide.png"
+    try:
+        _plot_snr_limits_guide(pop, measured, h_mags, guide, release)
+    except Exception as exc:
+        print(f"ERROR: guide plot failed: {exc}", file=sys.stderr)
+        return 3
+    print("\nCreated:")
+    print("  snr_limits_guide.png  (population SNR(z) + defining-line map + "
+          "sensitivity ladder)")
+    print("  snr_survey_catalogue.csv / snr_survey_objects.csv")
+    print("\nReading guide: panel A shows what the archive actually delivers "
+          "per redshift (the rise to z~2.5-4 is selection, not sensitivity: "
+          "flux-limited samples pick the bright tip of the luminosity "
+          "function); panel B shows which quasar line is the workhorse at "
+          "each z; panel C is the hard instrument limit the data sit on.")
+    return 0
+
+
+
 def run_batch_verification(args, output_dir: Path) -> int:
     """Batch mode: classify every listed OBJ_ID and report quasar recovery
     accuracy against the provided list of known quasars."""
@@ -3480,6 +3822,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Batch mode: template-match every OBJ_ID in the tiles and flag close "
                              "quasar pairs (0.1-4 arcsec, matching redshift and spectra) as "
                              "candidate strongly lensed quasars; skips single-object analysis")
+    parser.add_argument("--snr-survey", nargs="?", const=42, type=int, default=None,
+                        metavar="N_SUBSAMPLE",
+                        help="Instrument-limits mode (no input files needed): query the SPE "
+                             "QSO candidate catalogue for the population SNR(z) relation, "
+                             "download and re-measure a stratified subsample of N spectra "
+                             "(default 42), and render snr_limits_guide.png — the population, "
+                             "the defining-line map and the continuum sensitivity ladder")
     parser.add_argument("--z-min", type=float, default=0.0)
     parser.add_argument("--z-max", type=float, default=9.0)
     parser.add_argument("--z-step", type=float, default=0.002)
@@ -3548,9 +3897,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--reject-mask-bits must be non-negative")
     if args.art and args.z is None:
         parser.error("--art requires --z so the scene can be built from derived properties")
-    if not args.fits_files and not args.fetch_obj_ids and args.dr1_cone is None:
+    if (not args.fits_files and not args.fetch_obj_ids and args.dr1_cone is None
+            and args.snr_survey is None):
         parser.error("provide FITS file(s), or --fetch-obj-ids/--dr1-cone to download "
-                     "real spectra from the ESA Euclid archive")
+                     "real spectra from the ESA Euclid archive (or use --snr-survey)")
     if not 0.0 < args.efficiency <= 1.0:
         parser.error("--efficiency must lie between 0 (exclusive) and 1")
     if args.render_px < 64 or args.render_px > 4000:
@@ -3634,6 +3984,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_batch_verification(args, output_dir)
     if args.lens_pairs:
         return run_lens_pair_search(args, output_dir)
+    if args.snr_survey is not None:
+        return run_snr_survey(args, output_dir)
 
     specs = []
     for filename in args.fits_files:

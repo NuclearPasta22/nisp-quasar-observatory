@@ -133,6 +133,7 @@ it writes are numbered so they read like a story:
 | `emission_line_measurements.csv` | The measured fingerprint lines: how bright, how wide, which element |
 | `line_redshift_consistency.csv` | A cross-check: each line voted on the redshift *independently*. If they disagree wildly, be suspicious |
 | `quasar_derived_properties.csv` | The headline physics: black-hole mass, accretion rate, dust, bolometric luminosity |
+| `snr_limits_guide.png` | (from `--snr-survey`) A three-panel map of what Euclid can and cannot do with quasar spectra right now: the S/N of the whole population at each redshift, which chemical fingerprint line is usable where, and how close the faintest objects sit to the instrument's hard sensitivity wall |
 
 **How to read the terminal output:** scroll up. The tool prints the
 classification first, then S/N, then any caution notes, then the physics. The
@@ -205,6 +206,7 @@ python nisp_quasar_workbench.py spectrum.fits \
 | `--batch-verify FILE` | Classify a whole list of known quasars and report the recovery rate | Testing how the tool performs on your sample |
 | `--lens-screen` | Hunt for foreground galaxies (intervening absorbers) between us and the quasar | Gravitational-lens hunting; needs `--z` or `--match-templates` |
 | `--lens-pairs` | Search a whole tile for close pairs of identical spectra (two images of one quasar) | Batch lens candidate search |
+| `--snr-survey [N]` | Survey the whole quasar catalogue: how bright are the spectra, at each redshift, and where are the instrument's hard limits? Downloads N extra spectra and re-measures them | Planning: deciding what is detectable before you commit observing or follow-up time |
 | `--out DIRNAME` | Write results to a named folder | Keep different targets in different folders |
 | `--template-dir DIR` | Use your own template spectra instead of the built-in ones | Advanced: testing custom templates |
 

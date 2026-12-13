@@ -296,6 +296,61 @@ python nisp_quasar_workbench.py tile.fits --obj-id <ID> --match-templates --lens
 python nisp_quasar_workbench.py tile1.fits tile2.fits --lens-pairs
 ```
 
+## Instrument limits guide (`--snr-survey`)
+
+One command answers "how far can Euclid actually go with quasar spectra
+right now?" It queries the **whole SPE quasar-candidate catalogue**
+(`spectro_zcatalog_spe_qso_candidates`, rank-1, ~3.4 million rows; the run
+stratifies 2 500 per redshift bin = 17 500 objects), measures the population
+S/N(z), then downloads a stratified subsample of real spectra, re-measures
+them with this workbench's own S/N definition, and renders a three-panel
+guide for planning:
+
+```bash
+# N = subsample size to download and re-measure (default 42; ~10/bin shown)
+python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
+```
+
+**Panel A - what the archive delivers per redshift.** ESA `spe_cont_snr`
+for the population (scatter, binned median, 16-84% band) with the H-alpha
+target range (0.9 < z < 1.8; 89% redshift-success rate, Q1 SPE paper) and
+the red-grism **line desert** (1.88 < z < 3.31, where H-alpha has left the
+window and Mg II has not yet entered) shaded. The median is *non-monotonic*:
+it dips in the H-alpha window and peaks at z = 2.5-4. That is **selection,
+not sensitivity** - flux-limited samples pick the bright tip of the
+luminosity function, and the high-z bins are dominated by deliberately
+high-z-targeted bright quasars.
+
+**Panel B - which line is the workhorse at each z.** Diagonal tracks for
+Ly-alpha, C IV, C III], Mg II, [Ne V], [O II], H beta, [O III], H-alpha over
+the RGS wavelength band (1.206-1.892 um, R~500); a line is measurable where
+its track crosses the band. BGS is shown for completeness but is **not in
+the Q1/DR1 SPE release**.
+
+**Panel C - the hard instrument limit.** Continuum S/N versus H_E (AB,
+from `mer_catalogue.flux_h_templfit`) with the measured 3.5-sigma continuum
+limits for 0.4" disk galaxies (Wide: H=19.5, Deep: H=20.8; Gabarra et al.
+2023, A&A 676, A34), the Q1 SPE extraction cut (H_E = 22.5), the Q1 QSO
+depth (J_E ~ 21.5 / H_E ~ 21.3; Fu et al. 2026, A&A 711, A285) and the EWS
+NISP 5-sigma point-source photometric depth (~24.4). The re-measured quasars
+sit **above** the disk-galaxy curves: point sources gain ~1.2 dex of
+aperture, and in the full 70-spectrum run **half have their continuum below
+the noise** (emission lines detected, continuum not) - the faint end where
+the limit bites.
+
+Paper anchors: Q1 SPE release (arXiv 2503.15308: RGS-only, R~500,
+H-alpha flux limit 2e-16 erg/s/cm2, 89% success at 0.9 < z < 1.8,
+continuum "barely detected" at H_E = 21.5); Gabarra et al. 2023
+(A&A 676, A34); Fu et al. 2026 (A&A 711, A285); Q1 quasar S/N span 4-47
+(arXiv 2609.20947).
+
+Honest caveats: `spe_cont_snr` can be inflated by strong emission lines
+(it is a catalogue-level continuum estimate); the workbench re-measurement
+includes a 5% systematic noise floor and runs ~0.2-0.6x the ESA value
+(the two definitions are not identical, which is exactly why both are
+plotted); VIS has **no spectroscopy** - its role is imaging depth
+(I_E ~ 24.5-25, 10-sigma extended), shown in the cutout features.
+
 ## Science grounding & confidence
 
 The confidence features are not ad-hoc: each one is tied to a published result
