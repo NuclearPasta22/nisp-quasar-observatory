@@ -184,7 +184,11 @@ python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
    0.4"-disk curve (Gabarra et al. 2023, A&A 676, A34) - aperture allows
    point sources to go ~1.2 dex deeper - but they cluster near the
    extraction cut H_E = 22.5, far shallower than the NISP 5-sigma
-   *photometric* depth (~24.4). The gap between what NISP can *image* and
+   *photometric* depth (~24.4). 20 of the 35 plotted detections crowd into
+   H = 21.5-22.5 at per-bin S/N < 1, and several stack at the same plotted
+   point because MER templfit magnitudes pile up at the extraction limit -
+   the faint cluster is denser than it looks (a 20-bin boxcar would lift it
+   back by ~4.5x). The gap between what NISP can *image* and
    what its slitless spectra can currently *deliver* is the roadmap: deeper
    combined extractions (DR2's planned deeper visits) and BGS coverage move
    the walls in panel C.

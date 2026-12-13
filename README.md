@@ -336,7 +336,11 @@ NISP 5-sigma point-source photometric depth (~24.4). The re-measured quasars
 sit **above** the disk-galaxy curves: point sources gain ~1.2 dex of
 aperture, and in the full 70-spectrum run **half have their continuum below
 the noise** (emission lines detected, continuum not) - the faint end where
-the limit bites.
+the limit bites. Most detections crowd into H = 21.5-22.5 at per-bin S/N < 1
+(several stack at the same plotted point: MER `flux_h_templfit` magnitudes
+pile up at the extraction limit), which is why the faint cluster looks like
+a handful of markers - zoom or count the CSV: 20 of 35 detections live
+there.
 
 Paper anchors: Q1 SPE release (arXiv 2503.15308: RGS-only, R~500,
 H-alpha flux limit 2e-16 erg/s/cm2, 89% success at 0.9 < z < 1.8,

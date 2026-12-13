@@ -1538,8 +1538,19 @@ def _plot_snr_limits_guide(pop: list[dict], measured: list[dict],
            and np.isfinite(m.get("pipeline_median_bin_snr", np.nan))]
     if pts:
         axC.scatter([p[0] for p in pts], [p[1] for p in pts], marker="D",
-                    s=40, color="#d9772a", edgecolors="k", linewidths=0.4,
-                    zorder=5, label="re-measured quasars (point sources)")
+                    s=22, color="#d9772a", edgecolors="k", linewidths=0.3,
+                    alpha=0.85, zorder=5,
+                    label=f"re-measured quasars (point sources, n={len(pts)}; "
+                          "overlapping markers stack)")
+        n_faint = sum(1 for x_h, y_h in pts if 21.4 <= x_h <= 22.6 and y_h < 1.0)
+        axC.text(0.985, 0.72,
+                 f"{n_faint}/{len(pts)} detections crowd into H=21.5-22.5 at "
+                 "S/N<1\n(several stack at the same point: MER templfit\n"
+                 "magnitudes pile up at the extraction limit)",
+                 transform=axC.transAxes, ha="right", va="top", fontsize=7.5,
+                 color="#7a3a26",
+                 bbox=dict(boxstyle="round", fc="#fff5ee", ec="#b0563c",
+                           alpha=0.9))
     axC.set_yscale("log")
     axC.set_xlim(15.5, 24.8)
     axC.set_xlabel("H_E (AB) — MER flux_h_templfit for the subsample")
