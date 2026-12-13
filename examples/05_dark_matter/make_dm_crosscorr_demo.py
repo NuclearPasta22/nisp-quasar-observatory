@@ -1022,6 +1022,15 @@ ax_x.axvspan(FIT_LO, FIT_HI, color=c_gal, alpha=0.06, zorder=0)
 ax_x.set_xscale("log")
 ax_x.set_yscale("symlog", linthresh=1e-3)
 ax_x.axhline(0.0, color="#999999", lw=0.7, ls=":")
+y_top = float(np.nanmax([
+    np.nanmax(full["qg"][0] + w_err["qg"]),
+    np.nanmax(full["gg"][0] * w_rel + w_err["gg"] * w_rel)]))
+y_bot = float(np.nanmin([
+    np.nanmin(full["qg"][0] - w_err["qg"]),
+    np.nanmin(full["gg"][0] * w_rel - w_err["gg"] * w_rel)]))
+ypad = 0.08 * (y_top - y_bot)
+ax_x.set_xlim(theta_mid[0] / 2.2, theta_mid[-1] * 2.2)
+ax_x.set_ylim(y_bot - ypad, y_top + ypad)
 ax_x.set_xlabel(r"$\theta$ [deg]")
 ax_x.set_ylabel(r"$w(\theta)$")
 ax_x.set_title("Cross-tracer consistency check (Euclid-only)", fontsize=11)
