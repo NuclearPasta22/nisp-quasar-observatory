@@ -1,0 +1,13 @@
+quantity,value
+n_candidates,538806
+n_fornax,320558
+n_edf_north,218248
+area_hull_deg2,185.40
+z_eff,1.4825
+A_w_deg,0.00849
+gamma_fit_free,1.715
+gamma_fixed,1.8
+r0_h_inv_Mpc,9.835
+bias_at_8_h_inv_Mpc,3.383
+halo_mass_h_inv_Msun,2.859e+12
+xi_matter_at_r0,0.09128

@@ -172,6 +172,8 @@ python nisp_quasar_workbench.py --snr-survey 70 --release q1 --out snr_run
 | `make_bright_faint_comparison.py` + `bright_faint_extremes.csv` | The script and the measured extremes table |
 | `quasar_cosmology.png` | Cosmology from the survey: the full catalogue's demographic history (every rank-1 QSO candidate counted, not a capped sample), comoving number density with Planck18 on z and lookback-time axes, and the flux-limit funnel against constant-luminosity lines. Built by `make_cosmology_demo.py <run_dir>` |
 | `make_cosmology_demo.py` + `quasar_cosmology_counts.csv` | The script and the full-catalogue counts per 0.5 z bin |
+| `quasar_clustering.png` | **Quasar clustering cosmology**: the first-look angular two-point correlation function w(theta) of ALL 538,806 Q1 QSO candidates with 0.9 <= z < 1.9, with the Limber-inverted correlation length, the linear bias against the literature (Laurent+17, Eftekharzadeh+15, Ross+09), the implied host halo mass, the footprint inset, and the xi(r) bias comparison. Built by `make_clustering_demo.py <run_dir>` |
+| `make_clustering_demo.py` + `quasar_clustering_wtheta.csv` + `quasar_clustering_results.csv` | The script and the measured w(theta) with jackknife errors + derived parameters |
 
 **The three headline findings (all visible in the figure):**
 
@@ -245,13 +247,47 @@ data releases must push.
    arXiv 2504.02040) is exactly what DR2-scale Euclid quasar samples are
    sized to test.
 
-Caveats carried in the figure itself: ESA `spe_cont_snr` can be line-inflated;
-the workbench re-measurement (with a 5% systematic noise floor) runs
-0.2-0.6x the ESA value; BGS is not in the Q1/DR1 SPE release; VIS has no
-spectroscopy (its depth, I_E ~ 24.5, matters for imaging follow-up).
+**What the clustering demo shows** (`quasar_clustering.png`) - the "other
+comsological angle": instead of counting quasars, it measures how they
+*clump* on the sky, which is the observable that connects directly to dark
+matter and to Euclid's f_sigma8 mandate:
 
-Paper anchors: Q1 SPE release arXiv 2503.15308; Gabarra et al. 2023
-(A&A 676, A34); Fu et al. 2026 (A&A 711, A285); arXiv 2609.20947.
+1. **A genuine clustering detection from a NIR slitless catalogue.** All
+   538,806 rank-1 QSO candidates in the H-alpha window (0.9 <= z < 1.9;
+   Fornax 320,558 + EDF-North 218,248) yield a clean power-law w(theta)
+   from 0.05 to ~3 deg (`A_w = 0.0085 deg^(1-gamma)`, free-slope
+   gamma = 1.72, gamma fixed 1.8 for the headline). No Q1 clustering
+   measurement existed before this (Fu et al. 2026, arXiv 2512.08803,
+   proposed exactly this use of the sample) - this is a first look at the
+   machinery the 14,000 deg^2 EWS will run at full scale.
+2. **The bias lands on the literature quasar sequence, at its upper edge.**
+   Limber inversion with the measured dN/dz gives r0 = 9.8 h^-1 Mpc at
+   z_eff = 1.48, hence b = 3.4 and a Sheth-Tormen host halo mass of
+   ~3e12 h^-1 M_sun - the classical quasar host scale (Eftekharzadeh+15:
+   ~2e12; Ross+09: (3.0 +- 1.6)e12). Being *above* Laurent+17's b = 2.45
+   at nearly the same redshift is the expected contamination signature:
+   interloping lower-z galaxies/aliases cluster more strongly in angle and
+   inflate w(theta). The figure therefore does double duty - a cosmology
+   preview AND a quantitative purity diagnostic for the candidate sample.
+3. **The large-scale floor is the DR2 message.** Beyond ~3-4 deg w(theta)
+   falls to zero/negative: footprint systematics and selection
+   inhomogeneities (the exact systematics Laurent+17 had to weight against
+   in eBOSS, here unweighted) take over. The BAO scale in this window is
+   theta ~ 1.9 deg (r_d = 147 Mpc at chi ~ 4.4 Gpc) - so the figure pins
+   down, in data, the angle where Euclid's own survey uniformity becomes
+   the limiting apparatus. Everything needed for the RSD/f_sigma8 chain
+   (bias x galaxy clustering) is present in DR1; what DR2 adds is the
+   uniformity beyond that floor.
+
+Caveats carried in the figure itself: candidate contamination dilutes and
+distorts w(theta); convex-hull + occupancy-masked randoms idealise the
+footprint; the matter P(k) is BBKS+Sugiyama (no-wiggle, ~10-20% shape
+systematic on xi_m); Limber and gamma = 1.8 fixed follow the literature
+convention for comparability.
+
+Paper anchors: Laurent et al. 2017 (arXiv 1705.04718); Eftekharzadeh et al.
+2015 (arXiv 1507.08380); Ross et al. 2009 (arXiv 0903.3230); White et al.
+2012 (halo-mass picture); Fu et al. 2026 (arXiv 2512.08803, Q1 SPE).
 
 ---
 

@@ -355,6 +355,43 @@ includes a 5% systematic noise floor and runs ~0.2-0.6x the ESA value
 plotted); VIS has **no spectroscopy** - its role is imaging depth
 (I_E ~ 24.5-25, 10-sigma extended), shown in the cutout features.
 
+## Quasar clustering cosmology (`examples/04_snr_survey/make_clustering_demo.py`)
+
+A different cosmological angle on the same catalogue: the **angular two-point
+correlation function w(theta) of the Q1 SPE quasar candidates** - the first
+empirical clustering measurement from this sample (Fu et al. 2026,
+arXiv 2512.08803, proposed Q1 quasar clustering as a dataset use; nobody had
+measured it). All 538,806 rank-1 QSO candidates with 0.9 <= z < 1.9 (the
+H-alpha cosmology window) are pulled from the archive, split into the two
+disjoint Q1 fields (Fornax + EDF-North), and measured with the
+Landy-Szalay estimator - pair counts done with FFT correlations, jackknife
+errors over spatial cells.
+
+Committed output: `examples/04_snr_survey/quasar_clustering.png` (+
+`quasar_clustering_wtheta.csv`, `quasar_clustering_results.csv`). Headline
+numbers (Planck18, Limber inversion with the measured dN/dz, BBKS+Sugiyama
+matter P(k) normalised to sigma8 = 0.8115):
+
+- power law `w(theta) = A_w theta^(1-gamma)` with `A_w = 0.0085 deg^(1-gamma)`,
+  `gamma` fixed 1.8 (free fit gives 1.72);
+- real-space correlation length **r0 = 9.8 h^-1 Mpc** at z_eff = 1.48;
+- linear bias **b = 3.4** at 8 h^-1 Mpc -> host halo mass
+  **~3e12 h^-1 M_sun** (Sheth-Tormen) - the classic quasar host-halo scale.
+
+Compared against the literature in the figure: Laurent et al. 2017 (eBOSS,
+b_Q = 2.45 +- 0.05 at z = 1.55, arXiv 1705.04718), Eftekharzadeh et al. 2015
+(BOSS, r0 = 8.12 +- 0.22 h^-1 Mpc, b = 3.54 +- 0.10 at z ~ 2.45,
+arXiv 1507.08380), Ross et al. 2009 (b = 2.06 +- 0.03 at z = 1.27,
+arXiv 0903.3230). Our point sits at the upper edge of the bias sequence -
+the expected signature of candidate-sample contamination (interlopers at
+lower z cluster more strongly in angle) plus the target-selection
+inhomogeneities Laurent et al. warn about, amplified here by the absence of
+any selection weighting. The large-scale points (> ~3-4 deg) go to zero /
+negative: the BAO scale sits at theta ~ 1.9 deg in this redshift window, so
+the figure quantifies exactly where DR1 systematics end and where DR2's
+survey uniformity begins. This bias measurement is the tracer-side input
+that RSD analyses combine with f_sigma8 - Euclid's core cosmological mandate.
+
 ## Science grounding & confidence
 
 The confidence features are not ad-hoc: each one is tied to a published result
