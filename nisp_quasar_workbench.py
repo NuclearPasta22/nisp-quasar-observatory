@@ -65,6 +65,7 @@ import math
 import os
 import re
 import sys
+import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1292,12 +1293,37 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     VIS showcase images of faint structure around bright lenses.
     """
     from astropy.wcs import WCS
+    if style not in ("diagnostic", "showcase"):
+        raise ValueError(f"unknown style '{style}' (use 'diagnostic' or 'showcase')")
+    show = (style == "showcase")
     with fits.open(fits_path) as hdul:
         hdu = next((h for h in hdul if h.data is not None and getattr(h.data, "ndim", 0) == 2), None)
         if hdu is None:
             raise RuntimeError("cutout FITS contains no 2-D image HDU")
         data = np.asarray(hdu.data, dtype=float)
         header = hdu.header.copy()
+    wcs = WCS(header)
+    if show:
+        # journal showcase: the target must sit at the centre of the frame.
+        # Archive cutouts can come back mosaic-clipped and off-centre, so
+        # crop to the largest target-centred square that fits inside.
+        try:
+            tpx, tpy = wcs.world_to_pixel(SkyCoord(ra_deg, dec_deg, unit="deg"))
+        except Exception:
+            tpx = tpy = None
+        if tpx is not None and np.isfinite(tpx) and np.isfinite(tpy):
+            ny, nx = data.shape
+            tpx_f, tpy_f = float(np.asarray(tpx).reshape(-1)[0]), float(np.asarray(tpy).reshape(-1)[0])
+            if 0 <= tpx_f < nx and 0 <= tpy_f < ny:
+                half = int(min(tpx_f, tpy_f, nx - 1 - tpx_f, ny - 1 - tpy_f))
+                if half >= 50:
+                    cx0, cy0 = int(round(tpx_f)), int(round(tpy_f))
+                    data = data[cy0 - half:cy0 + half + 1, cx0 - half:cx0 + half + 1]
+                    if header.get("CRPIX1") is not None:
+                        header["CRPIX1"] = float(header["CRPIX1"]) - cx0 + half
+                    if header.get("CRPIX2") is not None:
+                        header["CRPIX2"] = float(header["CRPIX2"]) - cy0 + half
+                    wcs = WCS(header)
     finite = np.isfinite(data)
     if finite.sum() < 10:
         raise RuntimeError("cutout image is empty (no finite pixels at this position)")
@@ -1317,9 +1343,6 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     else:
         raise ValueError(f"unknown stretch '{stretch}' (use 'asinh' or 'mtf')")
 
-    show = (style == "showcase")
-    if style not in ("diagnostic", "showcase"):
-        raise ValueError(f"unknown style '{style}' (use 'diagnostic' or 'showcase')")
     fig_w, fig_h = (6.4, 7.0) if show else (6.4, 6.4)
     fig = plt.figure(figsize=(fig_w, fig_h))
     ax = fig.add_axes([0.06, 0.30 if show else 0.11, 0.88, 0.66 if show else 0.84])
@@ -1328,13 +1351,21 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_color("#bbbbbb"); sp.set_linewidth(0.8)
-    wcs = WCS(header)
     pix_scale = None
     for key in ("CD1_1", "CDELT1"):
         val = header.get(key)
         if val:
-            pix_scale = abs(float(val)) * 3600.0
-            break
+            try:
+                pix_scale = abs(float(val)) * 3600.0
+                break
+            except (TypeError, ValueError):
+                pass
+    if not pix_scale:
+        try:
+            from astropy.wcs.utils import proj_plane_pixel_scales
+            pix_scale = float(np.mean(np.abs(proj_plane_pixel_scales(wcs)))) * 3600.0
+        except Exception:
+            pix_scale = None
     try:
         px, py = wcs.world_to_pixel(SkyCoord(ra_deg, dec_deg, unit="deg"))
         if mark_target and np.isfinite(px) and np.isfinite(py):
@@ -1354,13 +1385,19 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
         ax.text(0.98, 0.04, f"{pix_scale:.2f}\u2033/px", color="white", ha="right", va="bottom",
                 fontsize=8, transform=ax.transAxes)
     if show:
-        # caption strip below the image: the journal-figure convention
-        fig.text(0.06, 0.185, f"Euclid {collection} \u2014 {label}", fontsize=10,
-                 color="#212121", va="top")
-        fig.text(0.06, 0.135,
-                 f"{pix_scale:.2f}\u2033/px \u00b7 {stretch_txt} \u00b7 "
-                 f"RA={ra_deg:.5f}\u00b0 Dec={dec_deg:+.5f}\u00b0",
-                 fontsize=8, color="#555555", va="top")
+        # caption strip below the image: the journal-figure convention.
+        # Wrapped so a long label can never run off the page, and the
+        # technical line degrades gracefully if the pixel scale is unknown.
+        title_line = f"Euclid {collection} \u2014 {label}"
+        cap_lines = textwrap.wrap(title_line, width=66) or [title_line]
+        y_cap = 0.205
+        for i, ln in enumerate(cap_lines[:3]):
+            fig.text(0.06, y_cap - 0.048 * i, ln, fontsize=10,
+                     color="#212121", va="top")
+        tech = ([f"{pix_scale:.2f}\u2033/px"] if pix_scale else []) + \
+            [stretch_txt, f"RA={ra_deg:.5f}\u00b0 Dec={dec_deg:+.5f}\u00b0"]
+        fig.text(0.06, y_cap - 0.048 * min(len(cap_lines), 3) - 0.012,
+                 " \u00b7 ".join(tech), fontsize=8, color="#555555", va="top")
         # scale bar, bottom-left inside the frame
         if pix_scale and pix_scale > 0:
             bar_arcsec = 2.0 if data.shape[1] * pix_scale < 60 else 10.0

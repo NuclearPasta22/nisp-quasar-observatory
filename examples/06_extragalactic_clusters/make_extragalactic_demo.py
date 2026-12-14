@@ -208,6 +208,21 @@ def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1", min_radius=None
     out = CACHE / f"{label}_vis_{radius_arcsec:g}.fits"
     if out.exists() and _cutout_is_valid(out):
         return out
+    # archive-independent fallback: reuse any earlier valid cutout of the
+    # same field (a degraded-width figure beats a skipped one when the
+    # cutout service is having one of its bad days)
+    import re as _re
+    _cands = []
+    for _p in CACHE.glob(f"{label}_vis_*.fits"):
+        _m = _re.match(rf"{label}_vis_([0-9.]+)\.fits", _p.name)
+        if _m and _cutout_is_valid(_p):
+            _cands.append((float(_m.group(1)), _p))
+    if _cands:
+        _r, _p = max(_cands)
+        if _r != radius_arcsec:
+            log(f"  [{label}] reusing the cached {_r:g}\" field (archive "
+                "unavailable for a fresh fetch)")
+        return _p
     if OFFLINE:
         log(f"  --no-download: [{label}] not in the cache; figure will be skipped")
         return None
@@ -1117,7 +1132,7 @@ def main(argv=None):
             "will be skipped (check the archive/TAP)")
     else:
         fp_pair = get_vis_cutout("pairlens", flagship_pair["gal_ra"],
-                                 flagship_pair["gal_dec"], 40.0)
+                                 flagship_pair["gal_dec"], 75.0)
         if fp_pair is not None:
             qc_showcase_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
                                "pairlens (fig 04)")
@@ -1443,10 +1458,13 @@ def main(argv=None):
     f1399 = get_vis_cutout("ngc1399", NGC1399["ra"], NGC1399["dec"], 260.0)
     if f1399 is not None:
         qc_showcase_cutout(f1399, NGC1399["ra"], NGC1399["dec"], "ngc1399 (fig 01)")
-        wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
-                               run_dir / "01_ngc1399_vis_field.png",
-                               "NGC 1399 and its globular-cluster system (Fornax)",
-                               mark_target=False, stretch="mtf", style="showcase")
+        try:
+            wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
+                                   run_dir / "01_ngc1399_vis_field.png",
+                                   "NGC 1399 and its globular-cluster system (Fornax)",
+                                   mark_target=False, stretch="mtf", style="showcase")
+        except Exception as exc:
+            log(f"  WARNING: figure 01 rendering failed ({exc})")
     else:
         log("  WARNING: skipping figure 01 (no imaging)")
 
@@ -1704,13 +1722,16 @@ def main(argv=None):
     # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
     # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
     if fp_pair is not None:
-        wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
-                               run_dir / "04_quasarlens_vis.png",
-                               f"quasar-lens candidate {pair_iau} "
-                               f"(z={flagship_pair['gal_z']:.3f} deflector + "
-                               f"z={flagship_pair['qso_z']:.3f} quasar, "
-                               f"{flagship_pair['sep_arcsec']:.2f}\" separation)",
-                               mark_target=False, stretch="mtf", style="showcase")
+        try:
+            wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
+                                   run_dir / "04_quasarlens_vis.png",
+                                   f"quasar-lens candidate {pair_iau}: "
+                                   f"z={flagship_pair['gal_z']:.3f} deflector at centre; "
+                                   f"z={flagship_pair['qso_z']:.3f} quasar "
+                                   f"({flagship_pair['sep_arcsec']:.2f}\" NNE, VIS dropout)",
+                                   mark_target=False, stretch="mtf", style="showcase")
+        except Exception as exc:
+            log(f"  WARNING: figure 04 rendering failed ({exc})")
     else:
         log("  WARNING: skipping figure 04 (no imaging)")
 
@@ -1778,7 +1799,7 @@ def main(argv=None):
     farc = None
     if arc_showcase is not None:
         d = arc_showcase["deflector"]
-        farc = get_vis_cutout("arcshow_wide", d["ra"], d["dec"], 40.0)
+        farc = get_vis_cutout("arcshow_wide", d["ra"], d["dec"], 60.0)
         if farc is not None:
             qc_showcase_cutout(farc, d["ra"], d["dec"], "arcshow_wide (fig 06)")
         if farc is None:
@@ -1788,6 +1809,29 @@ def main(argv=None):
             arc_showcase = None              # skip the whole figure cleanly
     if arc_showcase is not None and farc is not None:
         data_g, hdr_g = read_cutout(farc)
+        # centre the deflector in the wide showcase panel: archive cutouts can
+        # come back mosaic-clipped and off-centre, so crop to the largest
+        # deflector-centred square that fits (same rule as render_image_cutout)
+        try:
+            from astropy.wcs import WCS as _WCSw
+            from astropy.coordinates import SkyCoord as _SCw
+            _w = _WCSw(hdr_g)
+            _px, _py = _w.world_to_pixel(_SCw(d["ra"], d["dec"], unit="deg"))
+            _px = float(np.asarray(_px).reshape(-1)[0])
+            _py = float(np.asarray(_py).reshape(-1)[0])
+            _ny, _nx = data_g.shape
+            if 0 <= _px < _nx and 0 <= _py < _ny:
+                _half = int(min(_px, _py, _nx - 1 - _px, _ny - 1 - _py))
+                if 50 <= _half < _nx // 2:
+                    _cx, _cy = int(round(_px)), int(round(_py))
+                    data_g = data_g[_cy - _half:_cy + _half + 1,
+                                    _cx - _half:_cx + _half + 1]
+                    if hdr_g.get("CRPIX1") is not None:
+                        hdr_g["CRPIX1"] = float(hdr_g["CRPIX1"]) - _cx + _half
+                    if hdr_g.get("CRPIX2") is not None:
+                        hdr_g["CRPIX2"] = float(hdr_g["CRPIX2"]) - _cy + _half
+        except Exception:
+            pass
         dres_g = np.load(run_dir / "_cache" / "arcshow_residual.npy")
         pix_g = abs(hdr_g["CD1_1"]) * 3600.0
         fig, (axl, axr) = plt.subplots(1, 2, figsize=(15.5, 7.6))

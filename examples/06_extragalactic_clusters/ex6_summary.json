@@ -30,7 +30,7 @@
  "gclens_theta_e": 0.028133015718345193,
  "arc_r": 0.83,
  "arc_sigma_implied": 214.28134830091747,
- "n_arc_fields": 17,
+ "n_arc_fields": 18,
  "n_arc_candidates": 10,
  "completeness_m50": 23.94375,
  "figures_note_03": "statistical GC lensing figure (no VIS cutout)",
