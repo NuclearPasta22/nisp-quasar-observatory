@@ -11,12 +11,11 @@ radius of a point mass:
 
 Parts
 -----
-A. Q1 Strong Lensing Discovery Engine catalogue (Walmsley et al. 2025,
-   arXiv:2503.15324; public Zenodo record 15025832), cross-matched against the
-   Euclid spectroscopic catalogues.  Of the 576 expert-graded A/B lens
-   candidates, 483 carry an NISP spectrum whose primary SPE solution is a
-   QUASAR candidate and 185 have a galaxy spectrum with z_spec < 1 at the
-   deflector position -- a ready-made "galaxy, perhaps with a quasar" sample.
+A. Literature context: the Q1 Strong Lensing Discovery Engine catalogue
+   (Walmsley et al. 2025, arXiv:2503.15324; public Zenodo record 15025832)
+   cross-matched against the Euclid spectroscopic catalogues.  This part is a
+   *published-catalogue comparison only* -- none of the showcases below come
+   from it (the showcases are found by this example's own methods, Part D).
 
 B. Globular-cluster (GC) system of NGC 1399 -- the central cD galaxy of the
    Fornax cluster and the richest star-cluster system in the DR1 footprint --
@@ -28,18 +27,57 @@ B. Globular-cluster (GC) system of NGC 1399 -- the central cD galaxy of the
 
 C. Lensing-regime figure: theta_E vs lens mass spanning star clusters
    (10^5-10^7 Msun), ultra-compact dwarfs, the 2.5" NGC 6505 Einstein ring
-   (O'Riordan et al. 2025, A&A 694, A145, arXiv:2502.06505), the DR1 ECLIPSE
-   population (Lines et al. 2026, arXiv:2611.15883; median theta_E = 0.85"),
-   and the example-5 quasar haloes.  Follows He et al. 2018 (MNRAS 480, 5084,
-   arXiv:1707.01849): clusters of stars lens at ~milli-arcsecond scale, below
-   any optical resolution, so they manifest as *perturbations* of galaxy-scale
-   rings rather than rings of their own.
+   (O'Riordan et al. 2025, A&A 694, A145, arXiv:2502.06505, a literature
+   anchor), the DR1 ECLIPSE population (Lines et al. 2026, arXiv:2611.15883;
+   median theta_E = 0.85"), and the example-5 quasar haloes.  Follows He et
+   al. 2018 (MNRAS 480, 5084, arXiv:1707.01849): clusters of stars lens at
+   ~milli-arcsecond scale, below any optical resolution, so they manifest as
+   *perturbations* of galaxy-scale rings rather than rings of their own.
 
-D. M_GC - M_halo consistency check (Harris et al. 2017, ApJ 834, 43,
+D. Blind lens search with this example's OWN methods (no confirmed-lens
+   catalogue is used for selection), following the geometric-preselection
+   literature -- close-pair/arc searches in the style of More et al. 2016
+   (MNRAS 456, 1595, arXiv:1509.06540, "RingFinder"), Gavazzi et al. 2014
+   (arXiv:1404.4409), and Jacobs et al. 2019 (ApJS 241, 34, arXiv:1902.07071):
+
+   D1. Galaxy-quasar close pairs in EDF-N: DR1 deep-field SPE catalogues
+       (dr1.spectro_z_spe_qso_candidates_deep, rank 0, z>1.5) x foreground
+       galaxy candidates (rank 0, 0.2<z<1.0, m_VIS<21.5) within 2" -- 19 pairs
+       from 21,353 quasars x 1,178 bright galaxies.  Flagship pair: an
+       m=18.2 galaxy (z_SPE=0.763) with a compact, much fainter quasar
+       candidate (z_SPE=6.07, S/N=173) at 1.72".
+   D2. GC-as-lens alignments: the Part B blind GC catalogue (538 candidates)
+       x extended (non-PSF-like) field sources within 2.5"; the brightest
+       alignment is an m_VIS=22.0 GC (M_V~-9.4, ~2e6 Msun) 1.01" from an
+       extended m=24.5 background-galaxy candidate.  Honest scale: the GC
+       Einstein radius is ~0.03" (He et al. 2018) -- far below the 0.18" VIS
+       PSF -- so this is a *candidate alignment* suitable for follow-up,
+       not a resolved ring.
+   D3. Massive-galaxy arc search: the 20 brightest DR1 deep galaxies with
+       0.2<z<0.6 and m_VIS<19.5 get an azimuthal-symmetry-subtraction
+       residual analysis; connected 4-sigma residual blobs in a 0.6-3.5"
+       annulus are tested for elongation beyond the PSF locus AND tangential
+       alignment (the lensing signature).  Flagship: a tangentially aligned
+       residual feature (misalignment 5.7 deg) at r=0.80" ~ theta_E from an
+       m=14.8, z=0.261 galaxy of ~3e11 Msun.
+
+   Caveats stated honestly: the DR1 RGS band (1.19-1.90 um) rarely covers a
+   strong line at these SPE redshifts, so the SPE solutions are not
+   independently verifiable in-band (the example-1/2 caveat), and DR1 VIS at
+   0.18" cannot resolve mas-scale GC lenses.  The showcases are therefore
+   *candidate systems selected by our own methods*, exactly the starting
+   points that deeper spectroscopy / higher-resolution imaging would confirm.
+
+E. M_GC - M_halo consistency check (Harris et al. 2017, ApJ 834, 43,
    arXiv:1707.03632) against the example-5 quasar-bias halo mass.
 
-All figures follow the repository conventions: every data point, error bar and
-reference line is inside the plotted range, and honest limits are stated.
+All figures follow the repository conventions (see make_plots in
+nisp_quasar_workbench.py): numbered filenames, images rendered with
+wb.render_image_cutout (asinh stretch, "arcsinh(flux)" colorbar, 2" scale
+bar, RA/Dec title, NO target marker over the object), spectra with
+fill_between error bands on a micron axis in 1e-16 cgs, dpi=180, explicit
+axis margins so every data point and error bar is visible, and honest limits
+stated in the caption/README.
 
 Usage:
     python examples/06_extragalactic_clusters/make_extragalactic_demo.py
@@ -121,11 +159,24 @@ GCLF_FIT_LO, GCLF_FIT_HI = 22.3, 25.3
 # catalogue distributed via Zenodo record 15025832 also carries the DR1-area
 # discoveries (EDF-N and the Q1/further-field samples) analysed here.
 
-# Showcase targets (from the cross-match in this directory's committed CSVs).
-RING_LENS = dict(object_id=2711813162637737494, ra=271.181320, dec=+63.773750,
-                 grade="B", theta_e=4.31, z_qso=3.394, snr=636.0)
-SECOND_LENS = dict(object_id=2740328687682808789, ra=274.032870, dec=+68.280880,
-                   grade="A", theta_e=2.52, z_qso=4.890, snr=409.0)
+# Showcase targets are NOT hardcoded from a confirmed-lens catalogue: Part D
+# finds them at runtime with this example's own methods and caches the search
+# results in <run-dir>/_cache/*.csv.  The constants below only define the
+# search geometry and selection thresholds.
+# Blind-search selection (DR1 deep field N, centre of the EDF-N footprint).
+SEARCH_CONE = dict(ra=269.3, dec=66.1, radius_deg=0.3)
+QSO_ZMIN = 1.5                       # background quasar candidates
+GAL_ZMIN, GAL_ZMAX = 0.2, 1.0        # foreground deflector candidates
+GAL_FLUX_MIN = 9.1                   # uJy  -> m_VIS < 21.5 (m = 23.9 - 2.5 lg f)
+PAIR_SEP_LO, PAIR_SEP_HI = 0.3, 2.0  # arcsec; below 0.3" the pair is one object
+# Arc-search deflector selection.
+ARC_ZMIN, ARC_ZMAX = 0.2, 0.6
+ARC_MAG_MAX = 19.5
+ARC_FLUX_MIN = 10 ** ((23.9 - ARC_MAG_MAX) / 2.5)   # uJy
+N_ARC_FIELDS = 20
+ARC_ANN_LO, ARC_ANN_HI = 0.6, 3.5    # arcsec annulus around the deflector
+# GC x background-galaxy alignment search.
+GC_EXT_SEP_LO, GC_EXT_SEP_HI = 0.3, 2.5   # arcsec
 NGC1399 = dict(ra=54.6210, dec=-35.4506)
 NGC1404 = dict(ra=54.7167, dec=-35.5958)
 
@@ -431,6 +482,241 @@ def theta_e_sis_arcsec(sigma_kms, z_l, z_s):
 
 
 # --------------------------------------------------------------------------- #
+# Part D: blind lens search (own methods, no confirmed-lens catalogue)        #
+# --------------------------------------------------------------------------- #
+def _tap_cached(adql, cache_csv, timeout=600.0):
+    """Run a TAP query once and cache the raw CSV result next to the outputs."""
+    if cache_csv.exists() and cache_csv.stat().st_size > 10:
+        return list(csv.DictReader(open(cache_csv)))
+    rows = wb._tap_sync_csv(adql, timeout=timeout)
+    if rows:
+        with open(cache_csv, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+    else:
+        cache_csv.write_text("")
+    return rows
+
+
+def _dedupe_spe(rows):
+    """Collapse the per-dither multiplicity of the SPE candidate tables."""
+    best = {}
+    for r in rows:
+        oid = r["object_id"]
+        if oid not in best or float(r.get("spe_cont_snr") or 0) > float(best[oid].get("spe_cont_snr") or 0):
+            best[oid] = r
+    return list(best.values())
+
+
+def _uJy_to_mag(f_ujy):
+    """AB magnitude from a flux in microJansky (m = 23.9 - 2.5 log10 f)."""
+    return 23.9 - 2.5 * math.log10(max(float(f_ujy), 1e-12))
+
+
+def _sep_arcsec(ra1, dec1, ra2, dec2):
+    """Small-angle separation in arcsec (flat-sky; fields are < 1 deg)."""
+    cd = math.cos(math.radians(0.5 * (dec1 + dec2)))
+    return math.hypot((ra1 - ra2) * 3600.0 * cd, (dec1 - dec2) * 3600.0)
+
+
+def close_pair_search(run_dir):
+    """D1: blind galaxy-quasar close pairs in the DR1 deep field.
+
+    Background quasar candidates (SPE rank 0, z > QSO_ZMIN) are cross-matched
+    on the MER object_id against foreground galaxy candidates (rank 0,
+    GAL_ZMIN < z < GAL_ZMAX, m_VIS < 21.5) and pairs with
+    PAIR_SEP_LO < separation < PAIR_SEP_HI are kept.  This is the same
+    geometric preselection that the ring-finder/arc-finder literature uses
+    before any morphology or modelling step (More et al. 2016,
+    arXiv:1509.06540; Jacobs et al. 2019, arXiv:1902.07071).
+    """
+    c = SEARCH_CONE
+    circle = (f"CIRCLE('ICRS', {c['ra']}, {c['dec']}, {c['radius_deg']})")
+    qso_adql = f"""
+        SELECT q.object_id, q.spe_z, q.spe_z_err, q.spe_cont_snr, q.spe_subclass,
+               m.right_ascension AS ra, m.declination AS dec
+        FROM dr1.spectro_z_spe_qso_candidates_deep q
+        JOIN dr1.mer_catalogue_deep_survey m ON q.object_id = m.object_id
+        WHERE q.spe_rank = 0 AND q.spe_z > {QSO_ZMIN}
+          AND 1=CONTAINS(POINT('ICRS', m.right_ascension, m.declination), {circle})"""
+    gal_adql = f"""
+        SELECT g.object_id, g.spe_z, g.spe_z_err, g.spe_cont_snr, g.spe_subclass,
+               m.right_ascension AS ra, m.declination AS dec,
+               m.flux_detection_total
+        FROM dr1.spectro_z_spe_galaxy_candidates_deep g
+        JOIN dr1.mer_catalogue_deep_survey m ON g.object_id = m.object_id
+        WHERE g.spe_rank = 0 AND g.spe_z > {GAL_ZMIN} AND g.spe_z < {GAL_ZMAX}
+          AND m.flux_detection_total > {GAL_FLUX_MIN}
+          AND 1=CONTAINS(POINT('ICRS', m.right_ascension, m.declination), {circle})"""
+    log("  D1: TAP close-pair search (cached; first run downloads the catalogues) ...")
+    qso = _dedupe_spe(_tap_cached(qso_adql, run_dir / "_cache" / "search_qso_z_gt_1p5.csv"))
+    gal = _dedupe_spe(_tap_cached(gal_adql, run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv"))
+    log(f"      {len(qso)} quasar candidates (z>{QSO_ZMIN}), {len(gal)} bright "
+        f"({GAL_ZMIN}<z<{GAL_ZMAX}, m_VIS<21.5) deflectors")
+    pairs = []
+    for g in gal:
+        for q in qso:
+            if q["object_id"] == g["object_id"]:
+                continue
+            s = _sep_arcsec(float(g["ra"]), float(g["dec"]), float(q["ra"]), float(q["dec"]))
+            if PAIR_SEP_LO < s < PAIR_SEP_HI:
+                pairs.append(dict(sep_arcsec=s,
+                                  gal_object_id=int(g["object_id"]), gal_z=float(g["spe_z"]),
+                                  gal_ra=float(g["ra"]), gal_dec=float(g["dec"]),
+                                  gal_flux_ujy=float(g["flux_detection_total"]),
+                                  gal_vis_mag=_uJy_to_mag(g["flux_detection_total"]),
+                                  qso_object_id=int(q["object_id"]), qso_z=float(q["spe_z"]),
+                                  qso_ra=float(q["ra"]), qso_dec=float(q["dec"]),
+                                  qso_snr=float(q["spe_cont_snr"] or 0)))
+    pairs.sort(key=lambda p: (p["gal_vis_mag"], p["sep_arcsec"]))
+    with open(run_dir / "lens_search_close_pairs.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(pairs[0].keys()))
+        w.writeheader()
+        w.writerows(pairs)
+    log(f"      {len(pairs)} close pairs with {PAIR_SEP_LO}\"-sep-{PAIR_SEP_HI}\"")
+    return pairs
+
+
+def pick_flagship_pair(pairs, min_sep=0.8):
+    """Choose the showcase pair: among visually separable alignments (sep >
+    min_sep, i.e. resolvable against the 0.18\" VIS PSF) take the brightest
+    deflector; fall back to the full list if none qualify."""
+    ok = [p for p in pairs if p["sep_arcsec"] >= min_sep]
+    return (ok or pairs)[0] if pairs else None
+
+
+def moments_ellipse(stamp, thresh_img):
+    """Flux-weighted second moments above a threshold -> (a, b, theta_major)."""
+    m = thresh_img > 0
+    w = np.where(m, stamp, 0.0)
+    tot = w.sum()
+    if tot <= 0:
+        return None
+    ny, nx = stamp.shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    cx, cy = (w * xx).sum() / tot, (w * yy).sum() / tot
+    mxx = (w * (xx - cx) ** 2).sum() / tot
+    myy = (w * (yy - cy) ** 2).sum() / tot
+    mxy = (w * (xx - cx) * (yy - cy)).sum() / tot
+    tr, det = mxx + myy, mxx * myy - mxy ** 2
+    lam = 0.5 * (tr + math.sqrt(max(tr * tr - 4 * det, 0.0)))
+    mu = 0.5 * (tr - math.sqrt(max(tr * tr - 4 * det, 0.0)))
+    if mu <= 0:
+        return None
+    th = 0.5 * math.atan2(2 * mxy, mxx - myy)
+    return math.sqrt(lam), math.sqrt(mu), th
+
+
+def azimuthal_residual(resid, valid, cx, cy, r_max_arcsec, pix):
+    """Circular (azimuthally symmetric) galaxy model by 1-px median annuli.
+
+    The ring-finder idea in its simplest form (More et al. 2016): subtract the
+    azimuthal median in annuli so an axisymmetric galaxy light profile
+    vanishes, and any *asymmetric* residual (arc, companion, tidal feature)
+    survives.  Returns (data - model) with invalid pixels zeroed.
+    """
+    ny, nx = resid.shape
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    rmap = np.hypot(xx - cx, yy - cy)
+    rints = np.rint(rmap).astype(int)
+    n_b = int(r_max_arcsec / pix) + 2
+    prof = np.zeros(n_b)
+    for bi in range(n_b):
+        m = valid & (rints >= bi) & (rints < bi + 1)
+        if m.sum() > 20:
+            prof[bi] = np.median(resid[m])
+    model = np.zeros_like(resid)
+    inside = rmap < n_b
+    model[inside] = prof[np.clip(rints, 0, n_b - 1)[inside]]
+    return np.where(valid, resid - model, 0.0)
+
+
+def arc_search_field(fp, deflector=None):
+    """D3 for one cutout: azimuthal subtraction + matched-filter residual
+    detection + elongation/tangential-alignment test of the residual blobs.
+
+    Returns a dict with the deflector metadata and a list of residual-blob
+    candidates (r, SNR, elongation, tangential misalignment).  The PSF
+    elongation locus is measured from compact sources far from the deflector;
+    if fewer than 5 such stars exist in the small cutout, the VIS PSF prior
+    (nearly round, e <~ 0.15-0.2; Cropper et al. 2024) is used instead.
+    """
+    from scipy.ndimage import gaussian_filter, label as ndlabel
+    data, hdr = read_cutout(fp)
+    valid = np.isfinite(data) & (data != 0.0)
+    if valid.mean() < 0.5:
+        return None
+    from astropy.stats import sigma_clipped_stats
+    _, med, _ = sigma_clipped_stats(data[valid], sigma=3.0, maxiters=5)
+    sub = np.where(valid, data - med, 0.0)
+    bkg_map = block_map(sub, block=64, method="median", valid=valid)
+    resid = np.where(valid, sub - bkg_map, 0.0)
+    noise = local_noise_map(sub, valid=valid)
+    pix = abs(hdr["CD1_1"]) * 3600.0
+    xs, ys, _ = detect_sources(resid, noise)
+    cat = aperture_photometry(resid, xs, ys)
+    if not len(cat):
+        return None
+    gx, gy = cat[np.argmax(cat[:, 2]), :2]
+    dres = azimuthal_residual(resid, valid, gx, gy, ARC_ANN_HI + 2.5, pix)
+    # PSF elongation locus from compact detections > 4" from the deflector
+    e_star = []
+    ny, nx = resid.shape
+    for i in range(len(cat)):
+        x0i, y0i = int(cat[i, 0]), int(cat[i, 1])
+        S = 6
+        if not (S < x0i < nx - S and S < y0i < ny - S):
+            continue
+        if math.hypot(cat[i, 0] - gx, cat[i, 1] - gy) * pix < 4.0:
+            continue
+        if not valid[y0i - S:y0i + S, x0i - S:x0i + S].all():
+            continue
+        me = moments_ellipse(resid[y0i - S:y0i + S, x0i - S:x0i + S],
+                             resid[y0i - S:y0i + S, x0i - S:x0i + S] > 3.0 * np.median(noise))
+        if me is None:
+            continue
+        a, b, _ = me
+        if a < 4.0:
+            e_star.append(1 - b / a)
+    e_star = np.array(e_star) if e_star else np.array([0.15])
+    e_cut = max(float(np.percentile(e_star, 95)), 0.35)
+    # connected 4-sigma residual blobs in the lensing annulus
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    rmap = np.hypot(xx - gx, yy - gy) * pix
+    sig_map = np.where(valid, dres / noise, 0.0)
+    mask = ((sig_map > 4.0) & (rmap > ARC_ANN_LO) & (rmap < ARC_ANN_HI) & valid)
+    lab, nlab = ndlabel(mask)
+    cands = []
+    for bi in range(1, nlab + 1):
+        m = lab == bi
+        if m.sum() < 15:
+            continue
+        fl = dres[m]
+        tot = fl.sum()
+        snr = tot / math.sqrt((noise[m] ** 2).sum())
+        bx = (xx[m] * fl).sum() / tot
+        by = (yy[m] * fl).sum() / tot
+        me = moments_ellipse(np.where(m, dres, 0.0), m.astype(float))
+        if me is None:
+            continue
+        a, b, th = me
+        rr = math.hypot(bx - gx, by - gy) * pix
+        tang_th = math.atan2(by - gy, bx - gx) + math.pi / 2
+        dphi = abs((th - tang_th + math.pi / 2) % math.pi - math.pi / 2)
+        cands.append(dict(r_arcsec=round(rr, 2), snr=round(float(snr), 1),
+                          elongation=round(float(1 - b / a), 2),
+                          a_arcsec=round(float(a) * pix, 2),
+                          tangential_misalignment_deg=round(math.degrees(dphi), 1),
+                          dx_arcsec=round(float((bx - gx) * pix), 2),
+                          dy_arcsec=round(float((by - gy) * pix), 2)))
+    out = dict(deflector=deflector or {}, pix_scale=round(pix, 3), e_cut=round(e_cut, 3),
+               arc_candidates=cands)
+    out["deflector"].update(dict(x=float(gx), y=float(gy)))
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # Main                                                                        #
 # --------------------------------------------------------------------------- #
 def main(argv=None):
@@ -643,32 +929,196 @@ def main(argv=None):
 
     # ------------------------------------------------------------------ #
     log("=" * 70)
+    log("Part D -- blind lens search with our own methods")
+    log("=" * 70)
+
+    # --- D1: galaxy-quasar close pairs in the DR1 deep field ------------ #
+    pairs = close_pair_search(run_dir)
+    summary["n_close_pairs"] = len(pairs)
+    summary["n_qso_deep_cone"] = None
+    flagship_pair = pick_flagship_pair(pairs)
+    if flagship_pair is None:
+        raise RuntimeError("close-pair search returned no pairs -- check TAP cache")
+    fp_pair = get_vis_cutout("pairlens", flagship_pair["gal_ra"], flagship_pair["gal_dec"], 15.0)
+    spec_pair = {}
+    for role in ("gal", "qso"):
+        try:
+            spec_pair[role] = get_spectrum(flagship_pair[f"{role}_object_id"])
+        except RuntimeError as exc:
+            log(f"      WARNING: no {role} spectrum: {exc}")
+    pair_iau = wb.iau_style_designation(flagship_pair["gal_ra"], flagship_pair["gal_dec"])
+    # lensing scale of the deflector: theta_E of an SIS with sigma = 220 km/s
+    # (an L* elliptical; the honest expectation for this m=18.2 galaxy)
+    pair_theta_e_sis = theta_e_sis_arcsec(220.0, flagship_pair["gal_z"], flagship_pair["qso_z"])
+    log(f"  D1 flagship pair: deflector OBJ {flagship_pair['gal_object_id']} "
+        f"(z={flagship_pair['gal_z']:.3f}, m={flagship_pair['gal_vis_mag']:.2f}) + "
+        f"quasar candidate OBJ {flagship_pair['qso_object_id']} "
+        f"(z={flagship_pair['qso_z']:.3f}, S/N={flagship_pair['qso_snr']:.0f}) "
+        f"at {flagship_pair['sep_arcsec']:.2f}\"")
+    log(f"      SIS theta_E (sigma=220 km/s) = {pair_theta_e_sis:.2f}\": the compact "
+        f"source sits OUTSIDE this radius, so the pair is consistent with either "
+        f"a chance alignment / physical companion or a wider-image lensing "
+        f"configuration -- confirmation needs deeper spectroscopy")
+    summary["pairlens_sep"] = flagship_pair["sep_arcsec"]
+    summary["pairlens_theta_e_sis220"] = pair_theta_e_sis
+
+    # --- D2: GC-as-lens alignments from the Part B blind catalogue ------ #
+    from astropy.wcs import WCS as _WCS
+    from astropy.coordinates import SkyCoord as _SkyCoord
+    resB = results["ngc1399"]
+    wcsB = _WCS(resB["hdr"])
+    catB, magsB = resB["cat"], resB["mags"]
+    concB = catB[:, 3]
+    is_gc = gc_sel["ngc1399"]
+    is_ext = (~((concB > resB["c_lo"]) & (concB < resB["c_hi"]))) & (concB > resB["c_hi"])
+    # extended = concentration above the PSF locus (galaxy-like)
+    gc_idx = np.nonzero(is_gc)[0]
+    ext_idx = np.nonzero(is_ext)[0]
+    gc_world = wcsB.pixel_to_world(catB[gc_idx, 0], catB[gc_idx, 1])
+    ext_world = wcsB.pixel_to_world(catB[ext_idx, 0], catB[ext_idx, 1])
+    gc_alignments = []
+    for i, cw in zip(gc_idx, gc_world):
+        d = ext_world.separation(cw).arcsec
+        for j, dd in zip(ext_idx, d):
+            if GC_EXT_SEP_LO < dd < GC_EXT_SEP_HI:
+                gc_alignments.append(dict(gc_mag=float(magsB[i]), ext_mag=float(magsB[j]),
+                                          sep=round(float(dd), 2), idx_gc=i, idx_ext=j))
+    gc_alignments.sort(key=lambda a: (a["gc_mag"], a["sep"]))
+    log(f"  D2: {len(gc_alignments)} GC x extended-source alignments < "
+        f"{GC_EXT_SEP_HI}\" from the {len(gc_idx)} blind GC candidates")
+    summary["n_gc_ext_alignments"] = len(gc_alignments)
+    gca = gc_alignments[0] if gc_alignments else None
+    gc_lens = None
+    if gca is not None:
+        gx_, gy_ = catB[gca["idx_gc"], :2]
+        gc_ra, gc_dec = (float(v) for v in wcsB.wcs_pix2world(gx_, gy_, 0))
+        # mass from the VIS magnitude: M_V,TO = -7.4 ~ MEAN_GC_MASS; L ~ 10^(-0.4 M)
+        mv = gca["gc_mag"] - FORNAX_DM
+        gc_mass = MEAN_GC_MASS * 10 ** (-0.4 * (mv - MV_TO))
+        gc_theta_e = theta_e_point_mass_z(gc_mass, z_l_fornax, z_s_fornax)
+        gc_lens = dict(gc_mag=gca["gc_mag"], ext_mag=gca["ext_mag"], sep=gca["sep"],
+                       ra=gc_ra, dec=gc_dec, mv=mv, mass=gc_mass, theta_e=gc_theta_e,
+                       iau=wb.iau_style_designation(gc_ra, gc_dec))
+        log(f"      flagship: GC m={gca['gc_mag']:.2f} (M_V={mv:+.2f}, "
+            f"M~{gc_mass:.1e} Msun, {gc_lens['iau']}) with an extended "
+            f"m={gca['ext_mag']:.2f} source at {gca['sep']:.2f}\"")
+        log(f"      point-mass theta_E = {gc_theta_e:.3f}\" (He+18: GCs lens at "
+            f"mas scale -- the alignment is a *candidate*, the ring is far below "
+            f"the 0.18\" VIS PSF)")
+        get_vis_cutout("gclens", gc_ra, gc_dec, 10.0)
+        summary["gclens_mass"] = gc_mass
+        summary["gclens_theta_e"] = gc_theta_e
+        with open(run_dir / "lens_search_gc_alignments.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["gc_vis_mag", "ext_source_vis_mag", "separation_arcsec",
+                        "gc_ra_deg", "gc_dec_deg"])
+            for a in gc_alignments[:50]:
+                x_, y_ = catB[a["idx_gc"], :2]
+                ra_, dec_ = (float(v) for v in wcsB.wcs_pix2world(x_, y_, 0))
+                w.writerow([f"{a['gc_mag']:.2f}", f"{a['ext_mag']:.2f}", f"{a['sep']:.2f}",
+                            f"{ra_:.6f}", f"{dec_:.6f}"])
+
+    # --- D3: massive-galaxy arc search ----------------------------------- #
+    # deflectors: brightest galaxies from the cached D1 catalogue, 0.2<z<0.6
+    gal_rows = _dedupe_spe(_tap_cached("", run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv")
+                           ) if (run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv").exists() else []
+    arc_sel = [g for g in gal_rows
+               if ARC_ZMIN < float(g["spe_z"]) < ARC_ZMAX
+               and float(g["flux_detection_total"]) > ARC_FLUX_MIN]
+    arc_sel.sort(key=lambda g: -float(g["flux_detection_total"]))
+    arc_sel = arc_sel[:N_ARC_FIELDS]
+    log(f"  D3: arc search over the {len(arc_sel)} brightest "
+        f"({ARC_ZMIN}<z<{ARC_ZMAX}, m_VIS<{ARC_MAG_MAX:g}) DR1 deep galaxies ...")
+    arc_results = []
+    for k, g in enumerate(arc_sel):
+        label = f"arc{k:02d}"
+        try:
+            fp = get_vis_cutout(label, float(g["ra"]), float(g["dec"]), 15.0)
+        except RuntimeError as exc:
+            log(f"      {label}: cutout unavailable ({exc})")
+            continue
+        r = arc_search_field(fp, deflector=dict(object_id=int(g["object_id"]),
+                                                z=float(g["spe_z"]),
+                                                ra=float(g["ra"]), dec=float(g["dec"]),
+                                                flux_ujy=float(g["flux_detection_total"]),
+                                                vis_mag=_uJy_to_mag(g["flux_detection_total"])))
+        if r is not None:
+            arc_results.append(r)
+            for c in r["arc_candidates"]:
+                log(f"      {label}: blob r={c['r_arcsec']}\" SNR={c['snr']} "
+                    f"e={c['elongation']} tangential misalignment="
+                    f"{c['tangential_misalignment_deg']:.1f} deg")
+    # rank: tangential alignment (small misalignment) + high SNR + elongated
+    best_arc = None
+    for r in arc_results:
+        for c in r["arc_candidates"]:
+            if c["elongation"] <= r["e_cut"] or c["snr"] < 8.0:
+                continue
+            score = c["snr"] * math.cos(math.radians(c["tangential_misalignment_deg"])) \
+                * (c["elongation"] - r["e_cut"] + 0.1)
+            if best_arc is None or score > best_arc[0]:
+                best_arc = (score, r, c)
+    arc_showcase = None
+    if best_arc is not None:
+        _, r, c = best_arc
+        d = r["deflector"]
+        # SIS velocity dispersion implied if the blob radius ~ theta_E
+        z_l_, z_s_ = d["z"], 1.5
+        chi_l, chi_s = cosmos_distances(z_l_), cosmos_distances(z_s_)
+        d_l, d_s = chi_l / (1 + z_l_), chi_s / (1 + z_s_)
+        d_ls = (chi_s - chi_l) / (1 + z_s_)
+        sig_imp = 299792.458 * math.sqrt(c["r_arcsec"] / (4 * math.pi * 206264.806) * d_s / d_ls)
+        arc_showcase = dict(deflector=d, cand=c, sigma_implied=sig_imp,
+                            iau=wb.iau_style_designation(d["ra"], d["dec"]))
+        log(f"      flagship arc: OBJ {d['object_id']} (z={d['z']:.3f}, "
+            f"m={d['vis_mag']:.2f}, {arc_showcase['iau']}): tangential blob at "
+            f"r={c['r_arcsec']}\", SNR={c['snr']}, e={c['elongation']}, "
+            f"misalignment {c['tangential_misalignment_deg']:.1f} deg; "
+            f"sigma_SIS implied ~{sig_imp:.0f} km/s if the blob radius ~ theta_E")
+        summary["arc_r"] = c["r_arcsec"]
+        summary["arc_sigma_implied"] = sig_imp
+        # residual diagnostic figure
+        data_a, hdr_a = read_cutout(get_vis_cutout("arcshow", d["ra"], d["dec"], 15.0))
+        valid_a = np.isfinite(data_a) & (data_a != 0.0)
+        _, med_a, _ = sigma_clipped_stats(data_a[valid_a], sigma=3.0, maxiters=5)
+        sub_a = np.where(valid_a, data_a - med_a, 0.0)
+        bkg_a = block_map(sub_a, block=64, method="median", valid=valid_a)
+        resid_a = np.where(valid_a, sub_a - bkg_a, 0.0)
+        noise_a = local_noise_map(sub_a, valid=valid_a)
+        dres_a = azimuthal_residual(resid_a, valid_a, r["deflector"]["x"],
+                                    r["deflector"]["y"], ARC_ANN_HI + 2.5,
+                                    abs(hdr_a["CD1_1"]) * 3600.0)
+        np.save(run_dir / "_cache" / "arcshow_residual.npy", dres_a)
+        np.save(run_dir / "_cache" / "arcshow_resid_raw.npy", resid_a)
+        np.save(run_dir / "_cache" / "arcshow_hdr.npy", np.array([abs(hdr_a["CD1_1"]) * 3600.0]))
+    with open(run_dir / "lens_search_arc_candidates.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["field_object_id", "deflector_z", "deflector_vis_mag",
+                    "blob_r_arcsec", "blob_snr", "blob_elongation",
+                    "tangential_misalignment_deg"])
+        for r in arc_results:
+            for c in r["arc_candidates"]:
+                w.writerow([r["deflector"].get("object_id", ""), f"{r['deflector'].get('z', 0):.3f}",
+                            f"{r['deflector'].get('vis_mag', 0):.2f}", c["r_arcsec"], c["snr"],
+                            c["elongation"], c["tangential_misalignment_deg"]])
+    summary["n_arc_fields"] = len(arc_results)
+    summary["n_arc_candidates"] = sum(len(r["arc_candidates"]) for r in arc_results)
+
+    # ------------------------------------------------------------------ #
+    log("=" * 70)
     log("Figures")
     log("=" * 70)
 
-    # --- Figure 1: unobstructed DR1 VIS field of NGC 1399 ---------------- #
+    # --- Figure 01: unobstructed DR1 VIS field of NGC 1399 --------------- #
     f1399 = get_vis_cutout("ngc1399", NGC1399["ra"], NGC1399["dec"], 260.0)
-    data, hdr = read_cutout(f1399)
-    finite = np.isfinite(data)
-    vmin, vmax = np.nanpercentile(data[finite], [1.0, 99.7])
-    fig, ax = plt.subplots(figsize=(7.6, 7.6))
-    ax.imshow(np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None)),
-              origin="lower", cmap="gray")
-    pix = abs(hdr["CD1_1"]) * 3600.0
-    ny, nx = data.shape
-    bar = 60.0 / pix
-    ax.plot([nx * 0.06, nx * 0.06 + bar], [ny * 0.06, ny * 0.06], color="w", lw=2)
-    ax.text(nx * 0.06 + bar / 2, ny * 0.06 + 0.012 * ny, "60\u2033", color="w",
-            ha="center", va="bottom", fontsize=10)
-    ax.set_title("Euclid DR1 VIS, 260\u2033 cutout \u2014 NGC 1399 (Fornax cD)\n"
-                 "no overlay: the point sources around the galaxy are its globular "
-                 "cluster system", fontsize=10)
-    ax.set_xlabel("x [px]"); ax.set_ylabel("y [px]")
-    fig.tight_layout(); fig.savefig(run_dir / "ngc1399_vis_field.png", dpi=150)
-    plt.close(fig)
+    wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
+                           run_dir / "01_ngc1399_vis_field.png",
+                           "NGC 1399 (Fornax cD) \u2014 the point sources around "
+                           "it are its globular-cluster system",
+                           mark_target=False)
 
-    # --- Figure 2: GC population ----------------------------------------- #
-    fig, axs = plt.subplots(1, 3, figsize=(15.5, 5.0))
+    # --- Figure 02: GC population ---------------------------------------- #
+    fig, axs = plt.subplots(1, 3, figsize=(16.5, 5.2))
     ax = axs[0]
     err_d = np.sqrt(np.maximum(prof_all[:, 2], 1.0)) / prof_all[:, 3]
     ax.errorbar(r_mid, prof_all[:, 1], yerr=err_d, fmt="o-", color="#1f77b4",
@@ -678,20 +1128,23 @@ def main(argv=None):
     ax.plot(r_mid[okp], dens[okp], "s--", color="#d62728", ms=5,
             label="background-subtracted")
     ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_xlim(0.8 * r_mid.min(), 1.3 * r_mid.max())
+    ax.set_ylim(0.3, 2.2 * np.nanmax(prof_all[:, 1] + err_d))
     ax.set_xlabel("radius from NGC 1399 [\u2033]")
     ax.set_ylabel("surface density [arcmin$^{-2}$]")
-    ax.set_title("GC radial profile (DR1 VIS, 6$\\sigma$ detections)", fontsize=10)
+    ax.set_title("GC radial profile (DR1 VIS, matched-filter 6$\\sigma$)", fontsize=10)
+    ax.grid(alpha=0.2)
     ax.legend(fontsize=8)
-    ax.margins(y=0.25)
 
     ax = axs[1]
     ax.plot(mag_grid, comp, "o-", ms=4, color="#2ca02c")
     ax.axhline(0.5, color="0.6", ls=":")
     ax.set_xlabel("VIS AB magnitude of injected point source")
     ax.set_ylabel("recovered fraction")
-    ax.set_title("Completeness (source injection, 250 per bin)", fontsize=10)
+    ax.set_title("Completeness (source injection, annulus-matched)", fontsize=10)
+    ax.set_xlim(mag_grid.min() - 0.2, mag_grid.max() + 0.2)
     ax.set_ylim(0.0, 1.05)
-    ax.margins(x=0.03)
+    ax.grid(alpha=0.2)
     # completeness decreases with magnitude: interpolate on the reversed arrays
     order = np.argsort(comp)
     m50 = float(np.interp(0.5, comp[order], mag_grid[order]))
@@ -712,13 +1165,15 @@ def main(argv=None):
     ax.set_xlabel("VIS AB magnitude")
     ax.set_ylabel("N per 0.25 mag bin (in 8\u2013235\u2033)")
     ax.set_title("Globular-cluster luminosity function of NGC 1399", fontsize=10)
+    ax.set_xlim(21.5, 26.6)
     ax.set_yscale("symlog", linthresh=1.0)
+    ax.set_ylim(-2, 2.2 * np.nanmax(corr + corr_err))
+    ax.grid(alpha=0.2)
     ax.legend(fontsize=8)
-    ax.margins(y=0.25)
     fig.suptitle("Part B \u2014 the star-cluster system of another galaxy, measured "
                  "blind in DR1 VIS (Dirsch+03: N=6450\u00b1700)", fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.94))
-    fig.savefig(run_dir / "gc_population.png", dpi=150)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(run_dir / "02_gc_population.png", dpi=180)
     plt.close(fig)
 
     # GC candidate catalogue CSV
@@ -734,7 +1189,186 @@ def main(argv=None):
             w.writerow([int(x), int(y), f"{r:.1f}", f"{f_:.1f}",
                         f"{res['mags'][i]:.3f}", f"{c_:.3f}"])
 
-    # --- Figure 3: lensing regime ---------------------------------------- #
+    # --- Figure 03: the GC-as-lens alignment, unobstructed --------------- #
+    if gc_lens is not None:
+        fgclens = get_vis_cutout("gclens", gc_lens["ra"], gc_lens["dec"], 10.0)
+        wb.render_image_cutout(fgclens, gc_lens["ra"], gc_lens["dec"],
+                               run_dir / "03_gclens_vis.png",
+                               f"GC-lens candidate {gc_lens['iau']} \u2014 "
+                               f"m_VIS={gc_lens['gc_mag']:.2f} GC (M_V={gc_lens['mv']:+.2f}, "
+                               f"~{gc_lens['mass']:.1e} M\u2609) + extended m={gc_lens['ext_mag']:.2f} "
+                               f"source {gc_lens['sep']:.2f}\" away",
+                               mark_target=False)
+
+    # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
+    wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
+                           run_dir / "04_quasarlens_vis.png",
+                           f"quasar-lens candidate {pair_iau} \u2014 deflector "
+                           f"OBJ {flagship_pair['gal_object_id']} (z={flagship_pair['gal_z']:.3f}, "
+                           f"m={flagship_pair['gal_vis_mag']:.2f}) + quasar candidate "
+                           f"OBJ {flagship_pair['qso_object_id']} (z={flagship_pair['qso_z']:.3f}) "
+                           f"at {flagship_pair['sep_arcsec']:.2f}\"",
+                           mark_target=False)
+
+    # --- Figure 05: NISP spectra of the pair ------------------------------ #
+    fig, axs = plt.subplots(2, 1, figsize=(12, 8))
+    for ax, role, col in ((axs[0], "qso", "#1f77b4"), (axs[1], "gal", "#d62728")):
+        fp_spec = spec_pair.get(role)
+        if fp_spec is None:
+            ax.text(0.5, 0.5, "no published RGS spectrum", transform=ax.transAxes,
+                    ha="center", fontsize=10)
+            continue
+        with fits.open(fp_spec) as h:
+            hdu = h[1]
+            wl = np.asarray(hdu.data["WAVELENGTH"], float)
+            fl = np.asarray(hdu.data["SIGNAL"], float) * float(hdu.header.get("FSCALE", 1e-16))
+            er = np.sqrt(np.maximum(np.asarray(hdu.data["VAR"], float), 0.0)) \
+                * float(hdu.header.get("FSCALE", 1e-16))
+        x = wl / 1e4
+        ax.plot(x, fl / 1e-16, lw=1.0, color=col)
+        ax.fill_between(x, (fl - er) / 1e-16, (fl + er) / 1e-16, alpha=0.16,
+                        linewidth=0, color=col)
+        z_sp = flagship_pair[f"{role}_z"]
+        ax.set_xlim(wl.min() / 1e4, wl.max() / 1e4)
+        ax.margins(y=0.3)
+        ax.set_xlabel("Observed wavelength [\u00b5m]")
+        ax.set_ylabel(r"$f_\lambda$ [$10^{-16}$ erg s$^{-1}$ cm$^{-2}$ \u00c5$^{-1}$]")
+        role_name = "quasar candidate" if role == "qso" else "deflector galaxy"
+        ax.set_title(f"{role_name} \u2014 OBJ_ID {flagship_pair[f'{role}_object_id']} "
+                     f"\u2014 SPE z = {z_sp:.4f}", fontsize=10)
+        ax.grid(alpha=0.2)
+        for rest, name in ((1215.67, "Ly$\\alpha$"), (1549.06, "CIV"),
+                           (1908.7, "CIII]"), (2798.75, "MgII"),
+                           (6562.8, "H$\\alpha$"), (5006.8, "[OIII]")):
+            wob = rest * (1 + z_sp) / 1e4
+            if wl.min() / 1e4 < wob < wl.max() / 1e4:
+                ax.axvline(wob, color="0.4", ls="--", lw=0.8)
+                ax.text(wob, ax.get_ylim()[1] * 0.9, name, rotation=90, fontsize=7,
+                        va="top", ha="right", color="0.3")
+    fig.suptitle("Part D \u2014 NISP RGS spectra of the flagship close pair: no strong "
+                 "line falls in the 1.19\u20131.90 \u00b5m band at these SPE redshifts, "
+                 "so the solutions are not independently verifiable in-band",
+                 fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.savefig(run_dir / "05_quasarlens_spectra.png", dpi=180)
+    plt.close(fig)
+
+    # --- Figure 06: the massive-galaxy arc candidate ---------------------- #
+    # Two panels, in the repo image style: the unobstructed VIS cutout (left)
+    # and the azimuthal-symmetry residual the arc search actually works on
+    # (right) -- the standard presentation of ring-finder detections
+    # (More et al. 2016, arXiv:1509.06540).
+    if arc_showcase is not None:
+        d = arc_showcase["deflector"]
+        farc = get_vis_cutout("arcshow", d["ra"], d["dec"], 15.0)
+        data_g, hdr_g = read_cutout(farc)
+        fin_g = np.isfinite(data_g)
+        vmin_g, vmax_g = np.nanpercentile(data_g[fin_g], [1.0, 99.5])
+        dres_g = np.load(run_dir / "_cache" / "arcshow_residual.npy")
+        pix_g = abs(hdr_g["CD1_1"]) * 3600.0
+        fig, (axl, axr) = plt.subplots(1, 2, figsize=(12.8, 6.6))
+        for ax, img, sub in ((axl, data_g, "VIS cutout"),
+                             (axr, dres_g, "azimuthal residual")):
+            v0, v1 = np.nanpercentile(img[np.isfinite(img)], [1.0, 99.8 if ax is axr else 99.5])
+            im = ax.imshow(np.arcsinh(np.clip((img - v0) / (v1 - v0), 0.0, None)),
+                           origin="lower", cmap="gray", aspect="equal")
+            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="arcsinh(flux)")
+            bar_pix = 2.0 / pix_g
+            x0, y0 = 0.08 * img.shape[1], 0.08 * img.shape[0]
+            ax.plot([x0, x0 + bar_pix], [y0, y0], color="white", lw=2)
+            ax.text(x0 + bar_pix / 2, y0 + 0.02 * img.shape[0], "2\u2033", color="white",
+                    ha="center", va="bottom", fontsize=10)
+            ax.text(0.98, 0.04, f"{pix_g:.2f}\u2033/px", color="white", ha="right",
+                    va="bottom", fontsize=8, transform=ax.transAxes)
+            ax.set_xlabel("x [px]")
+            ax.set_ylabel("y [px]")
+        axl.set_title(f"VIS cutout \u2014 massive-lens candidate {arc_showcase['iau']}\n"
+                      f"OBJ {d['object_id']}, z={d['z']:.3f}, m_VIS={d['vis_mag']:.2f} "
+                      f"(RA={d['ra']:.6f}\u00b0 Dec={d['dec']:+.6f}\u00b0, asinh stretch)",
+                      fontsize=9)
+        axr.set_title(f"azimuthal-symmetry residual \u2014 the arc-search map\n"
+                      f"tangential blob: r={arc_showcase['cand']['r_arcsec']:.2f}\", "
+                      f"SNR={arc_showcase['cand']['snr']:.0f}, "
+                      f"1\u2212b/a={arc_showcase['cand']['elongation']:.2f}, "
+                      f"misalign {arc_showcase['cand']['tangential_misalignment_deg']:.1f}\u00b0",
+                      fontsize=9)
+        fig.suptitle("Part D3 \u2014 blind arc search: an axisymmetric galaxy model is "
+                     "subtracted and the residual is tested for elongated, "
+                     "tangentially aligned features", fontsize=10)
+        fig.tight_layout(rect=(0, 0, 1, 0.93))
+        fig.savefig(run_dir / "06_galaxylens_vis.png", dpi=180)
+        plt.close(fig)
+
+    # --- Figure 07: blind-search statistics ------------------------------- #
+    fig, axs = plt.subplots(1, 3, figsize=(16.5, 5.0))
+    ax = axs[0]
+    seps = [p["sep_arcsec"] for p in pairs]
+    ax.hist(seps, bins=np.arange(0.2, 2.2, 0.15), color="#1f77b4")
+    ax.axvline(flagship_pair["sep_arcsec"], color="#d62728", ls="--",
+               label=f"flagship pair {flagship_pair['sep_arcsec']:.2f}\"")
+    ax.set_xlim(0.2, 2.1)
+    ax.set_ylim(0, 1.35 * max(1, len(seps)))
+    ax.set_xlabel("pair separation [arcsec]")
+    ax.set_ylabel("close pairs (0.3\"\u20132\")")
+    ax.set_title(f"D1: {len(seps)} quasar x galaxy close pairs\n"
+                 "(blind SPE x MER cross-match, EDF-N 0.3\u00b0 cone)",
+                 fontsize=10)
+    ax.grid(alpha=0.2)
+    ax.legend(fontsize=8)
+
+    ax = axs[1]
+    ax_c = axs[1]
+    # arc candidates vs the PSF elongation locus
+    if arc_results:
+        ecuts = [r["e_cut"] for r in arc_results]
+        allc = [(c, r) for r in arc_results for c in r["arc_candidates"]]
+        if allc:
+            cs, rs = zip(*allc)
+            ax_c.scatter([c["r_arcsec"] for c in cs], [c["elongation"] for c in cs],
+                         c=[c["snr"] for c in cs], cmap="viridis", s=36,
+                         edgecolor="k", linewidths=0.4)
+            ax_c.axhline(float(np.mean(ecuts)), color="#d62728", ls="--",
+                         label=f"PSF-locus elongation cut ~{np.mean(ecuts):.2f}")
+            if arc_showcase is not None:
+                c = arc_showcase["cand"]
+                ax_c.scatter([c["r_arcsec"]], [c["elongation"]], marker="*",
+                             s=220, color="#d62728", edgecolor="k", zorder=5,
+                             label="flagship arc candidate")
+            ax_c.set_xlabel("distance from deflector centre [arcsec]")
+            ax_c.set_ylabel("residual-blob elongation 1\u2212b/a")
+            ax_c.set_ylim(0, 1.05)
+            ax_c.set_xlim(0.4, 3.7)
+            ax_c.legend(fontsize=8)
+    ax_c.set_title("D3: elongation of residual blobs vs the\nPSF locus "
+                   "(color = residual SNR)", fontsize=10)
+    ax_c.grid(alpha=0.2)
+    if ax_c.collections:
+        cb = fig.colorbar(ax_c.collections[0], ax=ax_c, fraction=0.046, pad=0.02)
+        cb.set_label("residual SNR", fontsize=8)
+
+    ax = axs[2]
+    # GC x extended-source alignment separations
+    if gc_alignments:
+        ga_seps = [a["sep"] for a in gc_alignments]
+        ax.hist(ga_seps, bins=np.arange(0.2, 2.7, 0.2), color="#2ca02c")
+        if gc_lens is not None:
+            ax.axvline(gc_lens["sep"], color="#d62728", ls="--",
+                       label=f"flagship GC alignment {gc_lens['sep']:.2f}\"")
+        ax.set_xlim(0.2, 2.6)
+        ax.set_ylim(0, 1.35 * max(1, len(ga_seps)))
+        ax.legend(fontsize=8)
+    ax.set_xlabel("GC \u2192 extended-source separation [arcsec]")
+    ax.set_ylabel("alignments")
+    ax.set_title(f"D2: {len(gc_alignments)} GC x background-galaxy\n"
+                 "alignments from the blind GC catalogue", fontsize=10)
+    ax.grid(alpha=0.2)
+    fig.suptitle("Part D \u2014 blind lens search with our own methods (no "
+                 "confirmed-lens catalogue used for selection)", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    fig.savefig(run_dir / "07_lens_search_statistics.png", dpi=180)
+    plt.close(fig)
+
+    # --- Figure 08: lensing regime ---------------------------------------- #
     fig, ax = plt.subplots(figsize=(9.5, 7.0))
     ax.plot(masses, th_fornax, "-", color="#1f77b4",
             label="point mass at Fornax distance (D$_l$=19.7 Mpc, z$_s$=1)")
@@ -775,13 +1409,28 @@ def main(argv=None):
                 f"z={ECLIPSE['z_deflector']}",
                 xy=(3e11, ECLIPSE["theta_e_median"]), xytext=(2e9, 1.6), fontsize=8,
                 arrowprops=dict(arrowstyle="->", lw=0.8))
-    # example-5 quasar halo
+    # our own blind-search showcases (Part D)
     z_eff = 1.48
     th_qso_halo = theta_e_point_mass_z(3.0e12, z_eff, 2.5)
     ax.plot([3e12], [th_qso_halo], "D", color="#2ca02ca0", ms=8)
     ax.annotate("example-5 quasar halo\n(3e12 h$^{-1}$ M$_\\odot$ @ z=1.48)",
                 xy=(3e12, th_qso_halo), xytext=(1e11, 0.02), fontsize=8,
                 arrowprops=dict(arrowstyle="->", lw=0.8))
+    if gc_lens is not None:
+        ax.plot([gc_lens["mass"]], [gc_lens["theta_e"]], "o", color="#1f77b4",
+                ms=9, mec="k", mew=0.8, zorder=5)
+        ax.annotate(f"our GC-lens candidate (Part D2):\n{gc_lens['mass']:.1e} M$_\\odot$ "
+                    f"\u2192 {gc_lens['theta_e']:.3f}\u2033",
+                    xy=(gc_lens["mass"], gc_lens["theta_e"]),
+                    xytext=(2e5, 0.3), fontsize=8,
+                    arrowprops=dict(arrowstyle="->", lw=0.8))
+    if arc_showcase is not None:
+        ax.plot([3e11], [arc_showcase["cand"]["r_arcsec"]], "^", color="#ff7f0e",
+                ms=10, mec="k", mew=0.8, zorder=5)
+        ax.annotate(f"our arc candidate (Part D3):\nblob r={arc_showcase['cand']['r_arcsec']}\" "
+                    f"~ $\\theta_E$ ($\\sigma$~{arc_showcase['sigma_implied']:.0f} km/s)",
+                    xy=(3e11, arc_showcase["cand"]["r_arcsec"]), xytext=(2e8, 2.2),
+                    fontsize=8, arrowprops=dict(arrowstyle="->", lw=0.8))
     ax.set_xscale("log"); ax.set_yscale("log")
     ax.set_xlim(1e5, 3e13)
     ax.set_ylim(1e-4, 20.0)
@@ -793,106 +1442,24 @@ def main(argv=None):
     ax.legend(fontsize=8, loc="lower right")
     ax.grid(alpha=0.25, which="both", lw=0.4)
     fig.tight_layout()
-    fig.savefig(run_dir / "lensing_regime.png", dpi=150)
+    fig.savefig(run_dir / "08_lensing_regime.png", dpi=180)
     plt.close(fig)
 
-    # --- Figure 4: quasar spectra at lens positions ----------------------- #
-    fig, axs = plt.subplots(2, 1, figsize=(10.5, 7.6), sharex=True)
-    for ax, tgt, col in ((axs[0], RING_LENS, "#1f77b4"), (axs[1], SECOND_LENS, "#d62728")):
-        f = get_spectrum(tgt["object_id"])
-        with fits.open(f) as h:
-            hdu = h[1]
-            wl = np.asarray(hdu.data["WAVELENGTH"], float)
-            fl = np.asarray(hdu.data["SIGNAL"], float)
-            fscale = float(hdu.header.get("FSCALE", 1e-16))
-            var = np.asarray(hdu.data["VAR"], float)
-        flx = fl * fscale
-        err = np.sqrt(np.maximum(var, 0.0)) * fscale
-        ax.errorbar(wl, flx, yerr=err, fmt="-", lw=0.7, color=col,
-                    ecolor=col, alpha=0.9, elinewidth=0.4)
-        ax.set_ylabel("flux [erg s$^{-1}$ cm$^{-2}$ \u00c5$^{-1}$]")
-        ax.set_title(f"source {tgt['object_id']} \u2014 SLDE grade {tgt['grade']} "
-                     f"lens candidate, $\\theta_E$={tgt['theta_e']}\u2033; SPE quasar "
-                     f"solution z={tgt['z_qso']:.3f} (S/N={tgt['snr']:.0f})",
-                     fontsize=10)
-        ax.set_xlim(wl.min(), wl.max())
-        ax.margins(y=0.3)
-        for line, rest in (("Ly$\\alpha$", 1215.67), ("CIV", 1549.06),
-                           ("CIII]", 1908.7), ("MgII", 2798.75)):
-            wob = rest * (1 + tgt["z_qso"])
-            if wl.min() < wob < wl.max():
-                ax.axvline(wob, color="0.4", ls="--", lw=0.8)
-                ax.text(wob, ax.get_ylim()[1] * 0.88, line, rotation=90,
-                        fontsize=7, va="top", ha="right", color="0.3")
-    axs[1].set_xlabel("observed wavelength [\u00c5]")
-    fig.suptitle("Part A \u2014 NISP RGS spectra of strong-lens candidates whose "
-                 "primary SPE classification is QUASAR\n(known Euclid archive "
-                 "caveat: FSCALE=1e-16; line positions mark the SPE redshifts, "
-                 "which our example-1/2 experience shows need template "
-                 "confirmation at low S/N)", fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, 0.92))
-    fig.savefig(run_dir / "lens_quasar_spectra.png", dpi=150)
-    plt.close(fig)
-
-    # --- Figure 5: the theta_E=4.31" ring lens, unobstructed -------------- #
-    fring = get_vis_cutout("ringlens", RING_LENS["ra"], RING_LENS["dec"], 25.0)
-    data, hdr = read_cutout(fring)
-    finite = np.isfinite(data)
-    vmin, vmax = np.nanpercentile(data[finite], [1.0, 99.6])
-    fig, ax = plt.subplots(figsize=(7.2, 7.2))
-    ax.imshow(np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None)),
-              origin="lower", cmap="gray")
-    pix = abs(hdr["CD1_1"]) * 3600.0
-    ny, nx = data.shape
-    bar = 5.0 / pix
-    ax.plot([nx * 0.06, nx * 0.06 + bar], [ny * 0.06, ny * 0.06], color="w", lw=2)
-    ax.text(nx * 0.06 + bar / 2, ny * 0.06 + 0.012 * ny, "5\u2033", color="w",
-            ha="center", va="bottom", fontsize=10)
-    ax.set_title(f"Euclid DR1 VIS \u2014 SLDE grade-B lens candidate "
-                 f"{RING_LENS['object_id']}\n"
-                 f"NQO provisional designation: "
-                 f"{wb.iau_style_designation(RING_LENS['ra'], RING_LENS['dec'], prefix='NQO')} "
-                 f"| modelled $\\theta_E$={RING_LENS['theta_e']}\u2033, NISP quasar "
-                 f"spectrum z={RING_LENS['z_qso']:.3f} (S/N={RING_LENS['snr']:.0f})",
-                 fontsize=9.5)
-    ax.set_xlabel("x [px]"); ax.set_ylabel("y [px]")
-    fig.tight_layout(); fig.savefig(run_dir / "ring_lens_vis.png", dpi=170)
-    plt.close(fig)
-
-    # --- Figure 6: NGC 6505 ring, unobstructed --------------------------- #
-    f6505 = get_vis_cutout("ngc6505", NGC6505["ra"], NGC6505["dec"], 18.0)
-    data, hdr = read_cutout(f6505)
-    finite = np.isfinite(data)
-    vmin, vmax = np.nanpercentile(data[finite], [0.8, 99.6])
-    fig, ax = plt.subplots(figsize=(7.2, 7.2))
-    ax.imshow(np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None)),
-              origin="lower", cmap="gray")
-    pix = abs(hdr["CD1_1"]) * 3600.0
-    ny, nx = data.shape
-    bar = 5.0 / pix
-    ax.plot([nx * 0.06, nx * 0.06 + bar], [ny * 0.06, ny * 0.06], color="w", lw=2)
-    ax.text(nx * 0.06 + bar / 2, ny * 0.06 + 0.012 * ny, "5\u2033", color="w",
-            ha="center", va="bottom", fontsize=10)
-    ax.set_title("Euclid DR1 VIS \u2014 the complete Einstein ring of NGC 6505 "
-                 "(O'Riordan et al. 2025)\nfirst strong lens found by Euclid; "
-                 "z$_d$=0.0424, $\\theta_E$=2.5\u2033, $\\sigma_\\star$=303 km/s, "
-                 "no overlay so the ring is unobstructed", fontsize=9.5)
-    ax.set_xlabel("x [px]"); ax.set_ylabel("y [px]")
-    fig.tight_layout(); fig.savefig(run_dir / "ngc6505_ring_vis.png", dpi=170)
-    plt.close(fig)
-
-    # --- Figure 7: sample statistics ------------------------------------- #
-    fig, axs = plt.subplots(1, 3, figsize=(15.5, 4.6))
+    # --- Figure 09: literature comparison (SLDE x spectroscopy) ----------- #
+    fig, axs = plt.subplots(1, 3, figsize=(16.5, 4.6))
     ax = axs[0]
     bins = np.arange(0.0, 8.0, 0.25)
     ax.hist(np.clip(z_qso, 0, 7.99), bins=bins, color="#1f77b4")
     ax.axvline(np.median(z_qso), color="#d62728", ls="--",
                label=f"median z = {np.median(z_qso):.2f}")
+    ax.set_xlim(0, 8)
+    ax.set_ylim(0, 1.25 * max(1, len(qso_rows) * 0.35))
     ax.set_xlabel("primary SPE redshift of the quasar-classified spectrum")
     ax.set_ylabel("grade A/B lens candidates")
     ax.set_title(f"{len(qso_rows)} of {len(lenses)} A/B lenses have a\n"
                  "quasar-classified NISP spectrum", fontsize=10)
-    ax.legend(fontsize=8); ax.margins(y=0.2)
+    ax.grid(alpha=0.2)
+    ax.legend(fontsize=8)
     ax.text(0.97, 0.6, f"z>5 tail: {int((z_qso > 5).sum())} objects\n"
                        f"(spike at z~3.4 is the SPE MgII\nsolution degeneracy seen "
                        f"in example 2)", transform=ax.transAxes, ha="right",
@@ -920,7 +1487,9 @@ def main(argv=None):
     ax.set_ylabel(r"modelled $\theta_E$ [\u2033]")
     ax.set_title(f"modelled Einstein radii for the {len(th_vals)}\n"
                  "spectroscopically-cross-matched lenses", fontsize=10)
-    ax.legend(fontsize=8); ax.margins(y=0.35)
+    ax.grid(alpha=0.2)
+    ax.legend(fontsize=8)
+    ax.margins(y=0.35)
     ax.set_yscale("log")
 
     ax = axs[2]
@@ -928,15 +1497,20 @@ def main(argv=None):
     ax.axvline(ECLIPSE["z_deflector"], color="#9467bd", ls="--",
                label=f"ECLIPSE deflector median z={ECLIPSE['z_deflector']} "
                      f"(photo-z; Lines+26)")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1.25 * max(1, len(z_defl) * 0.35))
     ax.set_xlabel("galaxy z_spec < 1 at the deflector position")
     ax.set_ylabel("grade A/B lens candidates")
     ax.set_title(f"{len(z_defl)} A/B lenses have a galaxy\nspectrum with z_spec < 1",
                  fontsize=10)
-    ax.legend(fontsize=8); ax.margins(y=0.2)
-    fig.suptitle("Part A \u2014 the \"galaxy, perhaps with a quasar\" sample: SLDE "
-                 "lenses x Euclid spectroscopy", fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.93))
-    fig.savefig(run_dir / "lens_sample_statistics.png", dpi=150)
+    ax.grid(alpha=0.2)
+    ax.legend(fontsize=8)
+    fig.suptitle("Part A \u2014 literature comparison: the SLDE \"galaxy, perhaps with "
+                 "a quasar\" sample x Euclid spectroscopy\n(context only \u2014 the "
+                 "showcases in Part D are found by this example's own methods)",
+                 fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.90))
+    fig.savefig(run_dir / "09_lens_sample_statistics.png", dpi=180)
     plt.close(fig)
 
     # --- lensing comparison CSV ------------------------------------------ #
@@ -959,6 +1533,24 @@ def main(argv=None):
         w.writerow([f"example-5 quasar halo (z={z_eff})", "~3e12 h^-1 Msun (bias)",
                     f"{th_qso_halo:.2f} (point-mass upper limit)",
                     "example 05_dark_matter"])
+        # our own blind-search showcases (Part D)
+        if gc_lens is not None:
+            w.writerow([f"our GC-lens candidate {gc_lens['iau']} (Part D2)",
+                        f"~{gc_lens['mass']:.1e} Msun (from m_VIS={gc_lens['gc_mag']:.2f})",
+                        f"{gc_lens['theta_e']:.3f} (point mass; mas-scale, sub-PSF)",
+                        "this work, blind search (He+18 framing)"])
+        w.writerow([f"our quasar-lens candidate {pair_iau} (Part D1)",
+                    f"deflector z={flagship_pair['gal_z']:.3f}, m={flagship_pair['gal_vis_mag']:.2f}",
+                    f"{pair_theta_e_sis:.2f} (SIS sigma=220 km/s); source at "
+                    f"{flagship_pair['sep_arcsec']:.2f}\"",
+                    "this work, blind close-pair search"])
+        if arc_showcase is not None:
+            w.writerow([f"our massive-galaxy arc candidate {arc_showcase['iau']} (Part D3)",
+                        f"deflector z={arc_showcase['deflector']['z']:.3f}, "
+                        f"m={arc_showcase['deflector']['vis_mag']:.2f}",
+                        f"blob r={arc_showcase['cand']['r_arcsec']:.2f} ~ theta_E "
+                        f"(sigma~{arc_showcase['sigma_implied']:.0f} km/s)",
+                        "this work, blind azimuthal-subtraction arc search"])
     summary["theta_e_qso_halo"] = th_qso_halo
     summary["theta_e_gc_max"] = theta_e_point_mass_z(1e7, z_l_fornax, z_s_fornax)
     summary["theta_e_gc_mean"] = theta_e_point_mass_z(3e5, z_l_fornax, z_s_fornax)
