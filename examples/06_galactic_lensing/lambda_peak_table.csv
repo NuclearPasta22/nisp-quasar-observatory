@@ -1,0 +1,12 @@
+designation,distance_kpc,lambda_peak_nm,lambda_peak_source,n_xp_spectra,bp_rp_median
+Ter 5,6.9,450.3421835003564,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6316,10.4,565.3773223537289,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6553,6.0,613.398824415676,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6569,10.9,542.2169287100671,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6522,7.7,515.9912671213294,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6453,11.6,578.6624055655446,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6401,10.6,553.024154990845,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6304,5.9,541.1225290825638,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6355,9.2,491.3061928790365,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6528,7.9,550.8406133100559,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan
+NGC 6558,7.4,517.9490357584858,proxy: dereddened (V-I) -> Ballesteros T -> Wien,0,nan

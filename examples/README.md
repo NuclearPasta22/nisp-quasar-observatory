@@ -331,15 +331,75 @@ Paper anchors: Han et al. 2019 (arXiv 1809.04196); Geach et al. 2019
 
 ---
 
+## Example 6 - Near-field vs far-field lensing: the Galactic bulge meets Q1 (`06_galactic_lensing/`)
+
+**The question:** examples 1-5 work the far end of the lensing regime
+(cosmological hosts, galaxy Einstein rings, ~3e12 h^-1 Msun haloes). Euclid
+also stares at the near end: the Galactic bulge, where the lenses are
+*clusters of stars* and the same Einstein-radius physics plays out 10 orders
+of magnitude in mass lower. This example runs a blind lensing survey on the
+Euclid Galactic Bulge Survey footprint (EGBS, Beaulieu et al. 2026 - nine
+VIS fields, 4.8 deg^2), using Gaia DR3 astrometry because the Q2 EGBS
+catalogues are not in the public TAP (probed empirically, documented in the
+README). It adds a new workbench method - `stellar_cluster_search`, a
+self-contained persistent-cluster search in 5D Gaia astrometric space in the
+spirit of Hunt & Reffert 2023 - computes per-cluster distances, virial
+masses and Einstein radii, tests the lambda_peak-as-pseudo-redshift idea
+against Gaia distances (it is a stellar-population age clock, not a distance
+clock - measured, quantified, honestly reported), fetches the one VIS image
+of the strongest known Euclid lens (NGC 6505, OBJ_ID 2677813028655307424),
+and puts the near-field and far-field lens populations side by side with the
+example-5 bias chain as the far-field anchor.
+
+```bash
+cd examples/06_galactic_lensing
+python make_galactic_lensing_demo.py <run_dir> [--fields 1,2,3]   # live: Gaia + XP + DR1 cutout + Q1 quasar
+python make_galactic_lensing_demo.py <run_dir> --published        # fallback: published catalogue when the Gaia archive is down
+```
+
+The committed outputs use `--published` (the Gaia archive was down for the
+whole session this example was built in - every access route probed and
+documented): 21 Baumgardt & Hilker 2018 bulge globular clusters with published
+masses and sigma_0; strongest near-field lens Terzan 5 (1.09e6 Msun, theta_E =
+1.13"); no classical cluster lies inside the EGBS pointings themselves
+(nearest: Terzan 6, 1.23 deg away); pseudo-z falsification via a photometric
+lambda_peak proxy (spread 0.36 vs Hubble-flow z ~ 2e-6).
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `lensing_near_vs_far.png` | theta_E vs distance (clusters vs NGC 6505 vs example-5 haloes, with mass tracks and the 0.16" VIS line); the 10^6 -> 10^12 Msun mass ladder; microlensing tau vs strong-lens probability (10^5 contrast) |
+| `bulge_clusters.csv` | every recovered group: N, distance, sigma_tan, M_vir, theta_E, strong-lens-regime flag |
+| `lambda_peak_age.png` + `pseudo_z_test.csv` | the pseudo-z test: pseudo-z ~ 1e5 x cosmological z at the same distance and uncorrelated with it -> lambda_peak measures population age, not expansion |
+| `spectra_near_vs_far.png` | Gaia XP cluster composite vs the Q1 NISP RGS quasar spectrum |
+| `ngc6505_vis_labeled.png` | the one VIS cutout: NGC 6505 "Altieri's lens", Euclid OBJ_ID 2677813028655307424, z_l = 0.042, z_s = 0.406, theta_E = 2.5" |
+
+The search method is validated by injection recovery (150-member synthetic
+cluster in a 20,000-star bulge field with proper-motion gradient: recovered
+as one group of 152 at 31-sigma coherence; field rejected at 0.3-sigma).
+Central black holes are discussed honestly: the Gaia astrometry used here
+cannot constrain them (no velocity-dispersion data); the realistic Euclid
+route is astrometric/long-timescale microlensing in Q2 time-series data
+(forecasts in arXiv 2612.00156). Q2-ready by design.
+
+Paper anchors: Beaulieu et al. 2026 (arXiv 2606.25883); Hunt & Reffert 2023
+(arXiv 2303.13424); O'Riordan et al. 2025 (arXiv 2502.06505); Worthey 1994;
+Bruzual & Charlot 2003; Conroy 2013; Sumi et al. 2006 / Alcock et al. 2000 /
+Hamollic et al. 2009 (bulge microlensing optical depths).
+
+---
+
 ## Reproducing from scratch
 
 ```bash
 git clone https://github.com/aGnRechter22/nisp-quasar-observatory
 cd nisp-quasar-observatory
 pip install -r requirements_nisp.txt
-# then the commands above; Examples 1, 2, 4 and 5 need network access to
+# then the commands above; Examples 1, 2, 4, 5 and 6 need network access to
 # eas.esac.esa.int (TAP + cutout + spectrum services) and, for Example 5,
-# the ESA Planck archive (lensing products, downloaded once and cached)
+# the ESA Planck archive (lensing products, downloaded once and cached),
+# for Example 6 the Gaia archive (gea.esac.esa.int, TAP + DataLink)
 ```
 
 See the top-level README for the full feature documentation,

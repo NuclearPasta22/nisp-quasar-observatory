@@ -1309,7 +1309,388 @@ def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
     return out_png
 
 # --------------------------------------------------------------------------- #
+# Galactic-bulge lensing survey helpers (Euclid Q2 EGBS footprint + Gaia DR3)  #
+# Grounded in: Beaulieu et al. 2026 (Euclid Q2 - The Euclid Galactic Bulge     #
+# Survey, arXiv 2606.25883: nine VIS fields, 4.8 deg2, -1<l<2, -3.2<b<0,       #
+# obsids 067068/067070/067071); Hunt & Reffert 2023 (A&A 673, A114,            #
+# arXiv 2303.13424: blind HDBSCAN cluster search in 5D Gaia astrometry);       #
+# O'Riordan et al. 2025 (A&A 694, A145, arXiv 2502.06505: NGC 6505 lens).      #
+#                                                                              #
+# NOTE ON Q2 AVAILABILITY (probed empirically): the ESDC Euclid TAP server     #
+# serves schemas q1 and dr1 only; `q2.*` tables do not resolve and             #
+# ivoa.obscore lists no Q2 release rows, so the per-dither EGBS catalogues     #
+# (EUC_VIS_SWL-CAT-<obsid>-<dither>-<expnum>__*.fits) must currently be        #
+# fetched through the ESA Cosmos Q2 data-access portal. The EGBS field         #
+# centres below hard-code the published footprint so this analysis can be      #
+# re-run unchanged on the Q2 catalogues when they reach the TAP.               #
+# --------------------------------------------------------------------------- #
+
+# Beaulieu et al. 2026, Table 1 (RA/Dec J2000 of the nine EGBS field centres).
+EGBS_FIELDS = {
+    1: (267.425, -30.019), 2: (267.441, -29.259), 3: (267.456, -28.499),
+    4: (268.248, -28.610), 5: (268.237, -29.369), 6: (268.227, -30.129),
+    7: (269.030, -30.236), 8: (269.036, -29.476), 9: (269.041, -28.716),
+}
+
+GAIA_TAP_URL = "https://gea.esac.esa.int/tap-server/tap/sync"
+GAIA_DATALINK_URL = "https://gea.esac.esa.int/data-server/data"
+
+
+def gaia_tap_query(adql: str, timeout: float = 300.0,
+                   retries: int = 5, wait_s: float = 60.0) -> str:
+    """Run a sync ADQL query against the Gaia archive, returning CSV text.
+
+    The Gaia archive has regular maintenance windows during which it serves an
+    HTML 'Temporarily unavailable' page; that is detected and retried so a
+    transient outage does not silently produce an empty dataset.
+    """
+    import time
+    url = GAIA_TAP_URL + "?" + urllib.parse.urlencode(
+        {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": adql})
+    last_exc: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+            if "<!doctype html" in text[:200].lower() or \
+                    "temporarily unavailable" in text[:4000].lower():
+                raise RuntimeError("Gaia archive is temporarily unavailable")
+            return text
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries:
+                print(f"  Gaia TAP attempt {attempt + 1}/{retries + 1} failed "
+                      f"({str(exc)[:100]}); retrying in {wait_s:.0f}s ...",
+                      file=sys.stderr)
+                time.sleep(wait_s)
+    raise RuntimeError(f"Gaia TAP query failed after {retries + 1} attempts: "
+                       f"{last_exc}")
+
+
+def gaia_tap_rows(adql: str, timeout: float = 300.0,
+                  retries: int = 5, wait_s: float = 60.0) -> list[dict]:
+    text = gaia_tap_query(adql, timeout=timeout, retries=retries, wait_s=wait_s)
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def gaia_cone_astrometry(ra_deg: float, dec_deg: float, radius_deg: float,
+                         g_max: float = 18.5,
+                         extra_where: str = "") -> list[dict]:
+    """Gaia DR3 astrometry+photometry in a cone, quality-cut for clustering.
+
+    Cuts follow common bulge-cluster practice: positive parallax with S/N>3,
+    proper-motion errors < 1 mas/yr and ruwe < 1.4 (astrometrically clean).
+    In the crowded inner bulge Gaia is incomplete below G~19 anyway
+    (Beaulieu et al. 2026 discuss the analogous EGBS crowding limits).
+    """
+    adql = (
+        "SELECT source_id, ra, dec, parallax, parallax_error, parallax_over_error, "
+        "pmra, pmra_error, pmdec, pmdec_error, phot_g_mean_mag, phot_bp_mean_mag, "
+        "phot_rp_mean_mag, ruwe, astrometric_n_good_obs_al "
+        "FROM gaiadr3.gaia_source "
+        "WHERE 1=CONTAINS(POINT('ICRS', ra, dec), "
+        "CIRCLE('ICRS', {ra}, {dec}, {rad})) "
+        "AND phot_g_mean_mag < {gmax} "
+        "AND parallax IS NOT NULL AND parallax_over_error > 3 "
+        "AND pmra IS NOT NULL AND pmdec IS NOT NULL "
+        "AND pmra_error < 1.0 AND pmdec_error < 1.0 AND ruwe < 1.4"
+        + (f" {extra_where}" if extra_where else "")
+    ).format(ra=repr(float(ra_deg)), dec=repr(float(dec_deg)),
+             rad=repr(float(radius_deg)), gmax=repr(float(g_max)))
+    return gaia_tap_rows(adql, timeout=600)
+
+
+def gaia_xp_sampled_spectra(source_ids: Iterable[int], cache_dir: Path,
+                            chunk: int = 200) -> dict[int, dict]:
+    """Gaia DR3 BP/RP *sampled* mean spectra via the DataLink batch service.
+
+    Returns {source_id: {"wl_nm": array, "flux": array, "flux_err": array}}.
+    Uses the data-server XP_SAMPLED product (343 samples, 336-1020 nm) -- no
+    array-indexing ADQL tricks, and results are cached per chunk of ids.
+    """
+    import time
+    from astropy.io.votable import parse as vo_parse
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    ids = sorted({int(i) for i in source_ids})
+    out: dict[int, dict] = {}
+    for k in range(0, len(ids), chunk):
+        part = ids[k:k + chunk]
+        cache = cache_dir / f"xp_sampled_{part[0]}_{part[-1]}.xml"
+        if not cache.exists():
+            data = urllib.parse.urlencode({
+                "IDS": ",".join(str(i) for i in part),
+                "RETRIEVAL_TYPE": "XP_SAMPLED",
+                "DATA_RELEASE": "Gaia DR3", "FORMAT": "votable",
+                "VALID_DATA": "true"}).encode()
+            req = urllib.request.Request(GAIA_DATALINK_URL, data=data,
+                                         headers={"User-Agent":
+                                                  "nisp-quasar-workbench/1.0"})
+            blob = b""
+            for attempt in range(4):
+                try:
+                    with urllib.request.urlopen(req, timeout=600) as resp:
+                        blob = resp.read()
+                    break
+                except Exception as exc:
+                    if attempt == 3:
+                        print(f"  XP spectra chunk {k // chunk}: failed "
+                              f"({str(exc)[:100]}); skipped", file=sys.stderr)
+                    time.sleep(20 * (attempt + 1))
+            if not blob:
+                continue
+            cache.write_bytes(blob)
+        try:
+            vot = vo_parse(cache)
+        except Exception as exc:
+            print(f"  WARNING: could not parse XP sample {cache.name}: {exc}",
+                  file=sys.stderr)
+            continue
+        for row in vot.get_first_table().to_table(use_names_over_ids=True):
+            try:
+                sid = int(row["source_id"])
+                wl = np.asarray(row["wavelength"], dtype=float)   # nm
+                fl = np.asarray(row["flux"], dtype=float)
+                fe = np.asarray(row["fluxError"], dtype=float)
+            except Exception:
+                continue
+            if wl.size and np.isfinite(fl).any():
+                out[sid] = {"wl_nm": wl, "flux": fl, "flux_err": fe}
+    return out
+
+
+def stellar_cluster_search(ra_deg: np.ndarray, dec_deg: np.ndarray,
+                           pmra: np.ndarray, pmdec: np.ndarray,
+                           parallax: np.ndarray,
+                           scales: tuple[float, float, float] = (0.05, 1.2, 0.4),
+                           k_nn: int = 5, min_members: int = 12,
+                           cut_percentiles: tuple[float, ...] =
+                           (85.0, 90.0, 93.0, 96.0, 98.0),
+                           persistence_levels: int = 3,
+                           coherence_min: float = 4.0,
+                           compact_max_deg: float = 0.3,
+                           rng_seed: int = 12345,
+                           verbose: bool = False
+                           ) -> tuple[np.ndarray, list[dict]]:
+    """Blind star-cluster search in 5D astrometric space, in the spirit of
+    Hunt & Reffert (2023, A&A 673, A114) but *deliberately simplified* so the
+    pipeline needs no new dependencies (they use HDBSCAN proper):
+
+    1. A plane is fitted to and subtracted from (pmra*, pmdec) against sky
+       position -- essential towards the bulge, where the systematic PM field
+       (reflex motion + Galactic rotation) varies by ~mas/yr per degree.
+    2. Sources are embedded in a scaled 5D space (ra*cos(dec), dec, pmra*,
+       pmdec, parallax); the scales (`scales`) are set to typical cluster
+       extents (angular sigma ~3', PM sigma ~1 mas/yr, sigma_plx ~0.4 mas).
+    3. Density clustering via **mutual reachability** (Campello et al. 2013,
+       the core of HDBSCAN): mreach(a,b) = max(d_k(a), d_k(b), d(a,b)) with
+       d_k the distance to the `k_nn`-th neighbour. The minimum spanning tree
+       of the mutual-reachability graph is cut at each percentile in
+       `cut_percentiles` of its edge weights -- density-adaptive, so the
+       linking survives the huge smooth bulge background that defeats
+       fixed-radius linkage. A candidate group is kept only if it **persists**
+       (same members to Jaccard > 0.7) across at least `persistence_levels`
+       consecutive cut levels -- the simplified equivalent of the HDBSCAN
+       cluster-persistence criterion; single-cut fragments of the smooth
+       background do not survive this test.
+    4. Significance gate: each surviving group must have a proper-motion
+       coherence > `coherence_min` sigma of the field and an rms radius
+       < `compact_max_deg`. After step 1 the *field* has zero mean motion, so
+       spatial overdensity fragments have |<PM>| ~ field_scatter/sqrt(N) and
+       fail the coherence gate, while genuine co-moving groups pass it.
+
+    Returns (labels array [-1 = field], list of per-candidate diagnostic
+    dicts with keys: members, n, null_max_group, pm_coherence_sigma,
+    accepted).
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import minimum_spanning_tree
+    from scipy.spatial import cKDTree
+    rng = np.random.default_rng(rng_seed)
+    ra = np.asarray(ra_deg, float)
+    dec = np.asarray(dec_deg, float)
+    pmra = np.asarray(pmra, float)
+    pmdec = np.asarray(pmdec, float)
+    plx = np.asarray(parallax, float)
+    n = ra.size
+    labels = np.full(n, -1, dtype=int)
+    if n < min_members:
+        return labels, []
+
+    # --- 1. detrend the proper-motion field against sky position -----------
+    xs = (ra - ra.mean()) * np.cos(np.radians(dec.mean()))
+    ys = dec - dec.mean()
+    A = np.column_stack([np.ones(n), xs, ys])
+    pmra_star = pmra * np.cos(np.radians(dec))
+    pmra_t = pmra_star - A @ np.linalg.lstsq(A, pmra_star, rcond=None)[0]
+    pmdec_t = pmdec - A @ np.linalg.lstsq(A, pmdec, rcond=None)[0]
+
+    # --- 2. scaled 5D space -------------------------------------------------
+    s_pos, s_pm, s_plx = scales
+    feats = np.column_stack([xs / s_pos, ys / s_pos,
+                             pmra_t / s_pm, pmdec_t / s_pm, plx / s_plx])
+
+    def mutual_reach_mst(f5: np.ndarray) -> tuple[np.ndarray, np.ndarray,
+                                                  np.ndarray]:
+        """MST of the kNN mutual-reachability graph (vectorised). The graph
+        keeps each point's k nearest neighbours; mreach is symmetric by
+        construction (max of the two core distances and the pair distance)."""
+        nn = min(k_nn + 1, len(f5))
+        d_knn, i_knn = cKDTree(f5).query(f5, k=nn)
+        d_core = d_knn[:, -1]                      # distance to k-th neighbour
+        a_all = np.repeat(np.arange(len(f5)), nn - 1)
+        b_all = i_knn[:, 1:].ravel()
+        ok = b_all != a_all
+        a_all, b_all = a_all[ok], b_all[ok]
+        d_pair = d_knn[:, 1:].ravel()[ok]
+        mreach = np.maximum(d_pair, np.maximum(d_core[a_all], d_core[b_all]))
+        graph = coo_matrix((mreach, (a_all, b_all)),
+                           shape=(len(f5), len(f5))).tocsr()
+        mst = minimum_spanning_tree(graph)
+        r, c = mst.nonzero()
+        w = np.asarray(mst[r, c]).ravel()
+        return r, c, w
+
+    def components_below(r: np.ndarray, c: np.ndarray, w: np.ndarray,
+                         cut: float) -> list[np.ndarray]:
+        """Connected components of the MST edges with weight <= cut."""
+        keep = w <= cut
+        parent = np.arange(n_pts[0])
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        for a, b in zip(r[keep], c[keep]):
+            pa_, pb_ = find(a), find(b)
+            if pa_ != pb_:
+                parent[pa_] = pb_
+        comps: dict[int, list[int]] = {}
+        for i in range(n_pts[0]):
+            comps.setdefault(find(i), []).append(i)
+        return [np.array(v) for v in comps.values()]
+
+    r_mst, c_mst, w_mst = mutual_reach_mst(feats)
+    n_pts = [feats.shape[0]]
+
+    # --- 3. persistence across cut levels (mini-EOM) --------------------------
+    comp_maps: list[dict[int, frozenset]] = []
+    for pct in cut_percentiles:
+        if w_mst.size == 0:
+            comps_i = [np.arange(len(feats))]
+        else:
+            comps_i = components_below(r_mst, c_mst, w_mst,
+                                       float(np.percentile(w_mst, pct)))
+        comp_maps.append({int(c_[0]): frozenset(c_.tolist()) for c_ in comps_i
+                          if len(c_) >= min_members})
+    # grow stable groups: at each level, a group persists if a same-seed
+    # component overlaps it with Jaccard > 0.7
+    stable: dict[int, dict[int, frozenset]] = {}
+    for lvl, cmap in enumerate(comp_maps):
+        for seed, comp in cmap.items():
+            if lvl == 0:
+                stable[seed] = {lvl: comp}
+                continue
+            prev = stable.get(seed)
+            if prev is None:
+                # try to attach to a group that existed one level earlier
+                for s0, lv in list(stable.items()):
+                    if lvl - 1 in lv:
+                        pv = lv[lvl - 1]
+                        inter = len(pv & comp)
+                        if inter / max(1, len(pv | comp)) > 0.7:
+                            stable[s0][lvl] = comp
+                            prev = lv
+                            break
+                if prev is None:
+                    stable[seed] = {lvl: comp}
+            else:
+                inter = len(prev[lvl - 1] & comp)
+                if inter / max(1, len(prev[lvl - 1] | comp)) > 0.7:
+                    prev[lvl] = comp
+                else:
+                    stable[seed] = {lvl: comp}
+    # candidates = groups persisting across >= persistence_levels levels
+    comps = []
+    for seed, lv in stable.items():
+        if len(lv) >= persistence_levels:
+            comps.append(np.array(sorted(lv[max(lv)])))
+    if verbose:
+        sizes = sorted((len(c) for c in comps), reverse=True)[:8]
+        print(f"  [search] {n} sources -> {len(comps)} persistent groups; "
+              f"top sizes: {sizes}")
+
+    # --- 4. significance gate: PM coherence + sky compactness ----------------
+    pm_field_scale = max(0.5, float(np.hypot(np.std(pmra_t), np.std(pmdec_t))))
+    diag: list[dict] = []
+    for members in comps:
+        m = len(members)
+        if m < min_members:
+            continue
+        idx = np.asarray(members)
+        g_pm = np.array([pmra_t[idx].mean(), pmdec_t[idx].mean()])
+        coh = float(np.hypot(g_pm[0], g_pm[1]) /
+                    (pm_field_scale / np.sqrt(m) + 1e-9))
+        rms_rad = float(np.sqrt(np.mean((xs[idx] - xs[idx].mean()) ** 2 +
+                                        (ys[idx] - ys[idx].mean()) ** 2)))
+        ok = bool(coh >= coherence_min and rms_rad <= compact_max_deg)
+        if ok:
+            labels[idx] = len(diag)
+        diag.append({"members": idx, "n": int(m),
+                     "pm_coherence_sigma": coh, "rms_radius_deg": rms_rad,
+                     "accepted": ok})
+    diag.sort(key=lambda d: -d["n"])
+    if verbose:
+        ncand = sum(1 for d in diag if d["n"] >= min_members)
+        nacc = sum(1 for d in diag if d["accepted"])
+        print(f"  [search] {ncand} candidates >= {min_members} members, "
+              f"{nacc} passed the gate")
+    return labels, diag
+
+def cluster_einstein_radius_arcsec(mass_solar: float, d_lens_kpc: float,
+                                   d_source_kpc: float = float("inf")) -> float:
+    """Einstein radius of a point-mass lens in arcseconds.
+
+    theta_E = sqrt( (4GM/c^2) * D_ls / (D_l * D_s) ); 4GM/c^2 = 5.906 km per
+    solar mass. d_source_kpc=inf (far background) gives the sqrt(4GM/(c^2 D_l))
+    limit. This single formula spans the whole comparison chain of example 6:
+    ~10^6 Msun star clusters at ~8 kpc, the 2.5" NGC 6505 lens at 178 Mpc, and
+    the ~10^12 Msun quasar-host haloes of example 5 at z~1.5.
+    """
+    four_gm_over_c2_km = 5.906 * float(mass_solar)            # km
+    d_l_km = float(d_lens_kpc) * 3.0856776e16                  # kpc -> km
+    if not np.isfinite(d_source_kpc):
+        return float(np.degrees(np.sqrt(four_gm_over_c2_km / d_l_km)) * 3600.0)
+    d_s_km = float(d_source_kpc) * 3.0856776e16
+    d_ls_km = d_s_km - d_l_km
+    if d_ls_km <= 0:
+        return 0.0
+    theta_rad = np.sqrt(four_gm_over_c2_km * d_ls_km / (d_l_km * d_s_km))
+    return float(np.degrees(theta_rad) * 3600.0)
+
+
+def iau_style_designation(ra_deg: float, dec_deg: float,
+                          prefix: str = "NQO") -> str:
+    """Provisional designation in IAU style: <prefix> JHHMMSS.s+DDMMSS.
+
+    The 'NQO' prefix stands for the NISP-Quasar-Observatory examples; per IAU
+    conventions a designation only becomes official after registration with
+    the IAU, so these are explicitly *provisional* catalogue names.
+    """
+    ra_h = ra_deg / 15.0
+    h = int(ra_h)
+    m = int((ra_h - h) * 60)
+    s = (ra_h - h - m / 60.0) * 3600.0
+    dec_d = int(abs(dec_deg))
+    dec_m = int((abs(dec_deg) - dec_d) * 60)
+    dec_s = (abs(dec_deg) - dec_d - dec_m / 60.0) * 3600.0
+    sign = "+" if dec_deg >= 0 else "-"
+    return (f"{prefix} J{h:02d}{m:02d}{s:04.1f}"
+            f"{sign}{dec_d:02d}{dec_m:02d}{dec_s:02.0f}")
+
+
+# --------------------------------------------------------------------------- #
 # SNR(z) population survey + instrument-limits guide (--snr-survey)            #
+
 # Grounded in: Euclid Q1 SPE (Le Brun et al. 2025, arXiv 2503.15308;           #
 # red grism 1206-1892 nm, R~500, H_E<22.5 extraction, Halpha flux limit        #
 # 2e-16 erg/s/cm2, 89% success in 0.9<z<1.8); Gabarra et al. 2023 (A&A 676,    #
