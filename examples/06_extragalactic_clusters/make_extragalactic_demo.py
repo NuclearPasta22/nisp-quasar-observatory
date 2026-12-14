@@ -183,6 +183,7 @@ NGC1399 = dict(ra=54.6210, dec=-35.4506)
 NGC1404 = dict(ra=54.7167, dec=-35.5958)
 
 CACHE = None
+OFFLINE = False            # --no-download: never touch the archive
 
 
 def log(msg: str) -> None:
@@ -192,7 +193,8 @@ def log(msg: str) -> None:
 # --------------------------------------------------------------------------- #
 # Data download (cached)                                                      #
 # --------------------------------------------------------------------------- #
-def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1", min_radius=None):
+def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1", min_radius=None,
+                   attempts=None):
     """Fetch (or reuse) a VIS mosaic cutout; returns the FITS path or None.
 
     Data control: every downloaded file is validated (readable 2-D image,
@@ -206,6 +208,9 @@ def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1", min_radius=None
     out = CACHE / f"{label}_vis_{radius_arcsec:g}.fits"
     if out.exists() and _cutout_is_valid(out):
         return out
+    if OFFLINE:
+        log(f"  --no-download: [{label}] not in the cache; figure will be skipped")
+        return None
     last = None
     # radius fallback ladder: the cutout service occasionally fails on the
     # largest cutouts of a mosaic while serving smaller ones fine, so a
@@ -219,6 +224,8 @@ def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1", min_radius=None
         radii += [mid, mid]
         if mid > floor_r:
             radii += [floor_r, floor_r]
+    if attempts is not None:
+        radii = radii[:attempts]
     for attempt, r_try in enumerate(radii):
         out = CACHE / f"{label}_vis_{r_try:g}.fits"
         try:
@@ -237,7 +244,8 @@ def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1", min_radius=None
             last = exc
             out.unlink(missing_ok=True)     # never keep a rejected file
             log(f"  [{label}] attempt {attempt + 1} ({r_try:g}\") failed: {exc}")
-            time.sleep(3 + 2 * attempt)
+            time.sleep(1 + attempt)          # fast backoff: the service is
+                                             # flaky, not rate-limiting us
     log(f"  WARNING: [{label}] cutout unavailable after retries ({last}); "
         "the affected figure will be skipped")
     return None
@@ -278,6 +286,8 @@ def qc_showcase_cutout(fits_path, ra, dec, label):
 
 def get_spectrum(obj_id):
     """Fetch (or reuse) the archive RGS spectrum for a source id."""
+    if OFFLINE:
+        raise RuntimeError(f"--no-download: no cached spectrum for {obj_id}")
     spec_dir = CACHE / "spectra"
     got = wb.fetch_dr1_spectra([obj_id], spec_dir, release="q1")
     if obj_id not in got:
@@ -558,18 +568,35 @@ def theta_e_sis_arcsec(sigma_kms, z_l, z_s):
 # Part D: blind lens search (own methods, no confirmed-lens catalogue)        #
 # --------------------------------------------------------------------------- #
 def _tap_cached(adql, cache_csv, timeout=600.0):
-    """Run a TAP query once and cache the raw CSV result next to the outputs."""
+    """Run a TAP query once and cache the raw CSV result next to the outputs.
+
+    If the archive is unreachable (or the query fails), fall back to the
+    committed catalogue of the same name shipped with this example, so the
+    figures can still be produced offline from the published results.
+    """
     if cache_csv.exists() and cache_csv.stat().st_size > 10:
         return list(csv.DictReader(open(cache_csv)))
-    rows = wb._tap_sync_csv(adql, timeout=timeout)
+    rows = None
+    if OFFLINE:
+        log("  --no-download: skipping the TAP query")
+    else:
+        try:
+            rows = wb._tap_sync_csv(adql, timeout=timeout)
+        except Exception as exc:
+            log(f"  WARNING: TAP query failed ({exc})")
     if rows:
         with open(cache_csv, "w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
             w.writeheader()
             w.writerows(rows)
-    else:
-        cache_csv.write_text("")
-    return rows
+        return rows
+    fallback = HERE / cache_csv.name
+    if fallback.exists() and fallback.stat().st_size > 10:
+        log(f"  WARNING: archive unavailable -- using the committed "
+            f"catalogue {fallback.name}")
+        return list(csv.DictReader(open(fallback)))
+    cache_csv.write_text("")
+    return []
 
 
 def _dedupe_spe(rows):
@@ -623,8 +650,10 @@ def close_pair_search(run_dir):
           AND m.flux_detection_total > {GAL_FLUX_MIN}
           AND 1=CONTAINS(POINT('ICRS', m.right_ascension, m.declination), {circle})"""
     log("  D1: TAP close-pair search (cached; first run downloads the catalogues) ...")
-    qso = _dedupe_spe(_tap_cached(qso_adql, run_dir / "_cache" / "search_qso_z_gt_1p5.csv"))
-    gal = _dedupe_spe(_tap_cached(gal_adql, run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv"))
+    qso = _dedupe_spe(_tap_cached(qso_adql, run_dir / "_cache" / "search_qso_z_gt_1p5.csv",
+                                  timeout=180.0))
+    gal = _dedupe_spe(_tap_cached(gal_adql, run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv",
+                                  timeout=180.0))
     log(f"      {len(qso)} quasar candidates (z>{QSO_ZMIN}), {len(gal)} bright "
         f"({GAL_ZMIN}<z<{GAL_ZMAX}, m_VIS<21.5) deflectors")
     pairs = []
@@ -642,6 +671,26 @@ def close_pair_search(run_dir):
                                   qso_object_id=int(q["object_id"]), qso_z=float(q["spe_z"]),
                                   qso_ra=float(q["ra"]), qso_dec=float(q["dec"]),
                                   qso_snr=float(q["spe_cont_snr"] or 0)))
+    if not pairs:
+        # offline / archive-down fallback: the committed catalogue shipped
+        # with this example reproduces the published search result
+        for cand in (run_dir / "lens_search_close_pairs.csv",
+                     HERE / "lens_search_close_pairs.csv"):
+            if cand.exists() and cand.stat().st_size > 10:
+                log(f"  WARNING: live D1 search empty -- loading the "
+                    f"committed catalogue {cand.name}")
+                pairs = [dict(sep_arcsec=float(r["sep_arcsec"]),
+                              gal_object_id=int(r["gal_object_id"]),
+                              gal_z=float(r["gal_z"]), gal_ra=float(r["gal_ra"]),
+                              gal_dec=float(r["gal_dec"]),
+                              gal_flux_ujy=float(r["gal_flux_ujy"]),
+                              gal_vis_mag=float(r["gal_vis_mag"]),
+                              qso_object_id=int(r["qso_object_id"]),
+                              qso_z=float(r["qso_z"]), qso_ra=float(r["qso_ra"]),
+                              qso_dec=float(r["qso_dec"]),
+                              qso_snr=float(r["qso_snr"]))
+                         for r in csv.DictReader(open(cand))]
+                break
     pairs.sort(key=lambda p: (p["gal_vis_mag"], p["sep_arcsec"]))
     with open(run_dir / "lens_search_close_pairs.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(pairs[0].keys()))
@@ -799,6 +848,8 @@ def main(argv=None):
     ap.add_argument("--no-download", action="store_true",
                     help="use only what is already cached (no archive calls)")
     args = ap.parse_args(argv)
+    global OFFLINE
+    OFFLINE = bool(args.no_download)
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     CACHE = run_dir / "_cache"
@@ -841,10 +892,11 @@ def main(argv=None):
     for name, gal in (("ngc1399", NGC1399), ("ngc1404", NGC1404)):
         log(f"  {name}: fetching 260\"/150\" VIS cutout ...")
         radius = 260.0 if name == "ngc1399" else 150.0
-        f = get_vis_cutout(name, gal["ra"], gal["dec"], radius)
+        f = get_vis_cutout(name, gal["ra"], gal["dec"], radius, attempts=8)
         if f is None:
-            raise RuntimeError(f"{name}: DR1 VIS imaging unavailable after "
-                               "retries -- Part B photometry cannot run")
+            log(f"  WARNING: {name}: DR1 VIS imaging unavailable after "
+                "retries -- this field is skipped")
+            continue
         data, hdr = read_cutout(f)
         # mosaic cutouts are zero-padded outside the covered footprint: those
         # pixels must never enter detection, photometry or area counts
@@ -883,114 +935,121 @@ def main(argv=None):
                              valid=valid, cx=float(px), cy=float(py), c_lo=c_lo, c_hi=c_hi,
                              radius=radius, r_safe=r_safe, data=resid, hdr=hdr)
 
-    # GC selection: PSF concentration + GC magnitude window + outside the
-    # galaxy core (r > 8") where galaxy light dominates.  The magnitude window
-    # is bounded by the injection-measured completeness, not by the nominal
-    # GCLF width, and the analysis radius is the fully-covered one.
-    gc_sel = {}
-    for name, res in results.items():
-        x, y = res["cat"][:, 0], res["cat"][:, 1]
-        r = np.hypot(x - res["cx"], y - res["cy"]) * res["pix"]
-        conc = res["cat"][:, 3]
-        sel = ((conc > res["c_lo"]) & (conc < res["c_hi"]) &
-               (res["mags"] > GC_MAG_LO) & (res["mags"] < GC_MAG_HI) &
-               (r > 8.0) & (r < res["r_safe"]))
-        gc_sel[name] = sel
-        log(f"    {name}: {int(sel.sum())} GC candidates in {GC_MAG_LO:.1f}-{GC_MAG_HI:.1f} "
-            f"mag (VIS AB), 8\"-{res['r_safe']:.0f}\"")
-        summary[f"{name}_n_gc"] = int(sel.sum())
+    # GC selection: ... (guarded: skipped if either field is unavailable)
+    prof_all = None          # set by the analysis below; None -> no fig 02
+    n_total = None           # GC-system totals (Part B); None -> row omitted
+    m_gc_tot = None
+    if len(results) == 2:
+        # GC selection: PSF concentration + GC magnitude window + outside the
+        # galaxy core (r > 8") where galaxy light dominates.  The magnitude window
+        # is bounded by the injection-measured completeness, not by the nominal
+        # GCLF width, and the analysis radius is the fully-covered one.
+        gc_sel = {}
+        for name, res in results.items():
+            x, y = res["cat"][:, 0], res["cat"][:, 1]
+            r = np.hypot(x - res["cx"], y - res["cy"]) * res["pix"]
+            conc = res["cat"][:, 3]
+            sel = ((conc > res["c_lo"]) & (conc < res["c_hi"]) &
+                   (res["mags"] > GC_MAG_LO) & (res["mags"] < GC_MAG_HI) &
+                   (r > 8.0) & (r < res["r_safe"]))
+            gc_sel[name] = sel
+            log(f"    {name}: {int(sel.sum())} GC candidates in {GC_MAG_LO:.1f}-{GC_MAG_HI:.1f} "
+                f"mag (VIS AB), 8\"-{res['r_safe']:.0f}\"")
+            summary[f"{name}_n_gc"] = int(sel.sum())
 
-    res = results["ngc1399"]
-    ctl = results["ngc1404"]
+        res = results["ngc1399"]
+        ctl = results["ngc1404"]
 
-    # --- control field: NGC 1404, same mosaic, same pipeline ------------- #
-    # NGC 1404 lies ~10' from NGC 1399, well outside the NGC 1399 analysis
-    # annulus; its own GC system contributes in its inner arcminutes, so the
-    # control density is built from 60"-<R_safe around NGC 1404 only.
-    xr = np.hypot(ctl["cat"][:, 0] - ctl["cx"], ctl["cat"][:, 1] - ctl["cy"]) * ctl["pix"]
-    ctl_sel = (gc_sel["ngc1404"] & (xr > 60.0) & (xr < ctl["r_safe"]))
-    ctl_area = math.pi * (ctl["r_safe"] ** 2 - 60.0 ** 2) / 3600.0  # arcmin^2
-    ctl_hist, edges = np.histogram(ctl["mags"][ctl_sel],
-                                   bins=np.arange(GC_MAG_LO, GC_MAG_HI + 0.25, 0.25))
-    ctl_dens = ctl_hist / ctl_area                     # per arcmin^2 per bin
-    bkg = float(ctl_dens.sum())
-    log(f"    control field (NGC 1404, 60-{ctl['r_safe']:.0f}\", {ctl_area:.1f} arcmin^2): "
-        f"{int(ctl_sel.sum())} objects, {bkg:.1f} arcmin^-2 over the window")
-    summary["control_density"] = bkg
+        # --- control field: NGC 1404, same mosaic, same pipeline ------------- #
+        # NGC 1404 lies ~10' from NGC 1399, well outside the NGC 1399 analysis
+        # annulus; its own GC system contributes in its inner arcminutes, so the
+        # control density is built from 60"-<R_safe around NGC 1404 only.
+        xr = np.hypot(ctl["cat"][:, 0] - ctl["cx"], ctl["cat"][:, 1] - ctl["cy"]) * ctl["pix"]
+        ctl_sel = (gc_sel["ngc1404"] & (xr > 60.0) & (xr < ctl["r_safe"]))
+        ctl_area = math.pi * (ctl["r_safe"] ** 2 - 60.0 ** 2) / 3600.0  # arcmin^2
+        ctl_hist, edges = np.histogram(ctl["mags"][ctl_sel],
+                                       bins=np.arange(GC_MAG_LO, GC_MAG_HI + 0.25, 0.25))
+        ctl_dens = ctl_hist / ctl_area                     # per arcmin^2 per bin
+        bkg = float(ctl_dens.sum())
+        log(f"    control field (NGC 1404, 60-{ctl['r_safe']:.0f}\", {ctl_area:.1f} arcmin^2): "
+            f"{int(ctl_sel.sum())} objects, {bkg:.1f} arcmin^-2 over the window")
+        summary["control_density"] = bkg
 
-    # --- coverage-corrected radial surface-density profile --------------- #
-    ny, nx = res["data"].shape
-    yy, xx = np.mgrid[0:ny, 0:nx]
-    rmap = np.hypot(xx - res["cx"], yy - res["cy"]) * res["pix"]
-    valid = res["valid"]
-    r_all = np.hypot(res["cat"][:, 0] - res["cx"], res["cat"][:, 1] - res["cy"]) * res["pix"]
-    bins_arcsec = np.arange(8.0, res["r_safe"] + 1.0, 11.0)
-    prof_rows = []
-    for r0, r1 in zip(bins_arcsec[:-1], bins_arcsec[1:]):
-        cov = float(np.sum(valid & (rmap >= r0) & (rmap < r1))) * res["pix"] ** 2 / 3600.0
-        n = int(np.sum(gc_sel["ngc1399"] & (r_all >= r0) & (r_all < r1)))
-        prof_rows.append((0.5 * (r0 + r1), n / cov, n, cov))
-    prof_all = np.array(prof_rows)
-    prof_sub = prof_all.copy()
-    prof_sub[:, 1] = prof_all[:, 1] - bkg
-    prof_sub[:, 2] = np.maximum(prof_all[:, 2] - bkg * prof_all[:, 3], 0.0)
-    r_mid, dens = prof_sub[:, 0], prof_sub[:, 1]
-    okp = dens > 0
-    slope = np.polyfit(np.log10(r_mid[okp]), np.log10(dens[okp]), 1)[0]
-    log(f"    fitted surface-density slope d log Sigma / d log r = {slope:.2f} "
-        f"(Dirsch+03 find ~-1.7 beyond the core)")
-    summary["ngc1399_profile_slope"] = float(slope)
+        # --- coverage-corrected radial surface-density profile --------------- #
+        ny, nx = res["data"].shape
+        yy, xx = np.mgrid[0:ny, 0:nx]
+        rmap = np.hypot(xx - res["cx"], yy - res["cy"]) * res["pix"]
+        valid = res["valid"]
+        r_all = np.hypot(res["cat"][:, 0] - res["cx"], res["cat"][:, 1] - res["cy"]) * res["pix"]
+        bins_arcsec = np.arange(8.0, res["r_safe"] + 1.0, 11.0)
+        prof_rows = []
+        for r0, r1 in zip(bins_arcsec[:-1], bins_arcsec[1:]):
+            cov = float(np.sum(valid & (rmap >= r0) & (rmap < r1))) * res["pix"] ** 2 / 3600.0
+            n = int(np.sum(gc_sel["ngc1399"] & (r_all >= r0) & (r_all < r1)))
+            prof_rows.append((0.5 * (r0 + r1), n / cov, n, cov))
+        prof_all = np.array(prof_rows)
+        prof_sub = prof_all.copy()
+        prof_sub[:, 1] = prof_all[:, 1] - bkg
+        prof_sub[:, 2] = np.maximum(prof_all[:, 2] - bkg * prof_all[:, 3], 0.0)
+        r_mid, dens = prof_sub[:, 0], prof_sub[:, 1]
+        okp = dens > 0
+        slope = np.polyfit(np.log10(r_mid[okp]), np.log10(dens[okp]), 1)[0]
+        log(f"    fitted surface-density slope d log Sigma / d log r = {slope:.2f} "
+            f"(Dirsch+03 find ~-1.7 beyond the core)")
+        summary["ngc1399_profile_slope"] = float(slope)
 
-    # completeness for the GC magnitude window, measured inside the same
-    # annulus the GC selection uses (the cD halo raises the local threshold)
-    mag_grid = np.arange(GC_MAG_LO - 0.5, GC_MAG_HI + 0.5, 0.25)
-    log("    measuring detection completeness by source injection (8-R_safe annulus) ...")
-    comp = measure_completeness(res["data"], res["noise"], res["zp"], mag_grid,
-                                valid=res["valid"],
-                                annulus=(res["cx"], res["cy"], res["pix"], 8.0,
-                                         res["r_safe"]))
+        # completeness for the GC magnitude window, measured inside the same
+        # annulus the GC selection uses (the cD halo raises the local threshold)
+        mag_grid = np.arange(GC_MAG_LO - 0.5, GC_MAG_HI + 0.5, 0.25)
+        log("    measuring detection completeness by source injection (8-R_safe annulus) ...")
+        comp = measure_completeness(res["data"], res["noise"], res["zp"], mag_grid,
+                                    valid=res["valid"],
+                                    annulus=(res["cx"], res["cy"], res["pix"], 8.0,
+                                             res["r_safe"]))
 
-    # control-subtracted, completeness-corrected GCLF in 8"-<R_safe
-    r = r_all
-    area_gc = math.pi * (res["r_safe"] ** 2 - 8.0 ** 2) / 3600.0
-    mags_in = res["mags"][gc_sel["ngc1399"] & (r < res["r_safe"])]
-    hist, edges = np.histogram(mags_in, bins=np.arange(GC_MAG_LO, GC_MAG_HI + 0.25, 0.25))
-    centres = 0.5 * (edges[:-1] + edges[1:])
-    comp_at = np.interp(centres, mag_grid, comp)
-    bkg_exp = ctl_dens * area_gc                      # control counts per bin
-    corr = (hist - bkg_exp) / np.maximum(comp_at, 1e-3)
-    corr_err = np.sqrt(hist + bkg_exp ** 2) / np.maximum(comp_at, 1e-3)
-    popt, perr = fit_gclf(centres, corr, corr_err, GCLF_FIT_LO, GCLF_FIT_HI)
-    m_to, sig_m, amp = popt
-    log(f"    GCLF fit over {GCLF_FIT_LO}-{GCLF_FIT_HI} mag: "
-        f"m_VIS(TO) = {m_to:.2f} +/- {perr[0]:.2f} (AB), "
-        f"sigma = {sig_m:.2f} +/- {perr[1]:.2f} mag")
-    expected_to = FORNAX_DM + MV_TO
-    log(f"    expected from Jordán+07 M_V^TO=-7.4 and m-M={FORNAX_DM}: "
-        f"m_TO ~ {expected_to:.2f} (+/- ~0.4 with colour/syst)")
-    summary["gclf_mto"] = float(m_to)
-    summary["gclf_mto_err"] = float(perr[0])
-    summary["gclf_sigma"] = float(sig_m)
+        # control-subtracted, completeness-corrected GCLF in 8"-<R_safe
+        r = r_all
+        area_gc = math.pi * (res["r_safe"] ** 2 - 8.0 ** 2) / 3600.0
+        mags_in = res["mags"][gc_sel["ngc1399"] & (r < res["r_safe"])]
+        hist, edges = np.histogram(mags_in, bins=np.arange(GC_MAG_LO, GC_MAG_HI + 0.25, 0.25))
+        centres = 0.5 * (edges[:-1] + edges[1:])
+        comp_at = np.interp(centres, mag_grid, comp)
+        bkg_exp = ctl_dens * area_gc                      # control counts per bin
+        corr = (hist - bkg_exp) / np.maximum(comp_at, 1e-3)
+        corr_err = np.sqrt(hist + bkg_exp ** 2) / np.maximum(comp_at, 1e-3)
+        popt, perr = fit_gclf(centres, corr, corr_err, GCLF_FIT_LO, GCLF_FIT_HI)
+        m_to, sig_m, amp = popt
+        log(f"    GCLF fit over {GCLF_FIT_LO}-{GCLF_FIT_HI} mag: "
+            f"m_VIS(TO) = {m_to:.2f} +/- {perr[0]:.2f} (AB), "
+            f"sigma = {sig_m:.2f} +/- {perr[1]:.2f} mag")
+        expected_to = FORNAX_DM + MV_TO
+        log(f"    expected from Jordán+07 M_V^TO=-7.4 and m-M={FORNAX_DM}: "
+            f"m_TO ~ {expected_to:.2f} (+/- ~0.4 with colour/syst)")
+        summary["gclf_mto"] = float(m_to)
+        summary["gclf_mto_err"] = float(perr[0])
+        summary["gclf_sigma"] = float(sig_m)
 
-    # total GC-system count: integrate the fitted log-normal and extrapolate
-    # with the measured radial profile to the Dirsch+03 45' survey radius.
-    from scipy.integrate import quad
-    n_in = quad(lambda m: lognormal_gclf(m, m_to, sig_m, amp), -np.inf, np.inf)[0]
-    # radial-profile extrapolation: Sigma ~ r^slope; N(<R) ~ R^(2+slope)
-    s2 = 2.0 + slope
-    ratio = (45.0 * 60.0) ** s2 / (res["r_safe"] ** s2)
-    n_total = n_in * ratio
-    log(f"    N_GC inside {res['r_safe']:.0f}\": {n_in:.0f}; extrapolated with the measured "
-        f"r^{slope:.2f} profile to 45': ~{n_total:.0f} "
-        f"(Dirsch+03: {DIRSCH_N_GC:.0f} +/- {DIRSCH_N_GC_ERR:.0f}; an "
-        f"order-of-magnitude consistency check only -- the measured profile "
-        f"slope over a limited radius range dominates the extrapolation)")
-    summary["n_gc_rsafe"] = float(n_in)
-    summary["n_gc_total_est"] = float(n_total)
-    m_gc_tot = n_total * MEAN_GC_MASS
-    log(f"    implied cluster-system mass: ~{m_gc_tot:.1e} Msun "
-        f"(mean cluster mass {MEAN_GC_MASS:.0e} Msun)")
+        # total GC-system count: integrate the fitted log-normal and extrapolate
+        # with the measured radial profile to the Dirsch+03 45' survey radius.
+        from scipy.integrate import quad
+        n_in = quad(lambda m: lognormal_gclf(m, m_to, sig_m, amp), -np.inf, np.inf)[0]
+        # radial-profile extrapolation: Sigma ~ r^slope; N(<R) ~ R^(2+slope)
+        s2 = 2.0 + slope
+        ratio = (45.0 * 60.0) ** s2 / (res["r_safe"] ** s2)
+        n_total = n_in * ratio
+        log(f"    N_GC inside {res['r_safe']:.0f}\": {n_in:.0f}; extrapolated with the measured "
+            f"r^{slope:.2f} profile to 45': ~{n_total:.0f} "
+            f"(Dirsch+03: {DIRSCH_N_GC:.0f} +/- {DIRSCH_N_GC_ERR:.0f}; an "
+            f"order-of-magnitude consistency check only -- the measured profile "
+            f"slope over a limited radius range dominates the extrapolation)")
+        summary["n_gc_rsafe"] = float(n_in)
+        summary["n_gc_total_est"] = float(n_total)
+        m_gc_tot = n_total * MEAN_GC_MASS
+        log(f"    implied cluster-system mass: ~{m_gc_tot:.1e} Msun "
+            f"(mean cluster mass {MEAN_GC_MASS:.0e} Msun)")
 
+    else:
+        log("  WARNING: Part B analysis skipped (one or both VIS fields unavailable); figures 02 and the D2 search cannot run")
     # ------------------------------------------------------------------ #
     log("=" * 70)
     log("Part C -- lensing regime: from star clusters to quasar haloes")
@@ -1016,93 +1075,106 @@ def main(argv=None):
     summary["n_close_pairs"] = len(pairs)
     summary["n_qso_deep_cone"] = None
     flagship_pair = pick_flagship_pair(pairs)
-    if flagship_pair is None:
-        raise RuntimeError("close-pair search returned no pairs -- check TAP cache")
-    fp_pair = get_vis_cutout("pairlens", flagship_pair["gal_ra"], flagship_pair["gal_dec"], 40.0)
-    if fp_pair is not None:
-        qc_showcase_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
-                           "pairlens (fig 04)")
+    fp_pair = None
     spec_pair = {}
-    for role in ("gal", "qso"):
-        try:
-            spec_pair[role] = get_spectrum(flagship_pair[f"{role}_object_id"])
-        except RuntimeError as exc:
-            log(f"      WARNING: no {role} spectrum: {exc}")
-    pair_iau = wb.iau_style_designation(flagship_pair["gal_ra"], flagship_pair["gal_dec"])
-    # lensing scale of the deflector: theta_E of an SIS with sigma = 220 km/s
-    # (an L* elliptical; the honest expectation for this m=18.2 galaxy)
-    pair_theta_e_sis = theta_e_sis_arcsec(220.0, flagship_pair["gal_z"], flagship_pair["qso_z"])
-    log(f"  D1 flagship pair: deflector OBJ {flagship_pair['gal_object_id']} "
-        f"(z={flagship_pair['gal_z']:.3f}, m={flagship_pair['gal_vis_mag']:.2f}) + "
-        f"quasar candidate OBJ {flagship_pair['qso_object_id']} "
-        f"(z={flagship_pair['qso_z']:.3f}, S/N={flagship_pair['qso_snr']:.0f}) "
-        f"at {flagship_pair['sep_arcsec']:.2f}\"")
-    log(f"      SIS theta_E (sigma=220 km/s) = {pair_theta_e_sis:.2f}\": the compact "
-        f"source sits OUTSIDE this radius, so the pair is consistent with either "
-        f"a chance alignment / physical companion or a wider-image lensing "
-        f"configuration -- confirmation needs deeper spectroscopy")
-    summary["pairlens_sep"] = flagship_pair["sep_arcsec"]
-    summary["pairlens_theta_e_sis220"] = pair_theta_e_sis
+    pair_iau = ""
+    pair_theta_e_sis = float("nan")
+    if flagship_pair is None:
+        log("  WARNING: close-pair search returned no pairs -- figures 04/05 "
+            "will be skipped (check the archive/TAP)")
+    else:
+        fp_pair = get_vis_cutout("pairlens", flagship_pair["gal_ra"],
+                                 flagship_pair["gal_dec"], 40.0)
+        if fp_pair is not None:
+            qc_showcase_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
+                               "pairlens (fig 04)")
+        spec_pair = {}
+        for role in ("gal", "qso"):
+            try:
+                spec_pair[role] = get_spectrum(flagship_pair[f"{role}_object_id"])
+            except RuntimeError as exc:
+                log(f"      WARNING: no {role} spectrum: {exc}")
+        pair_iau = wb.iau_style_designation(flagship_pair["gal_ra"], flagship_pair["gal_dec"])
+        # lensing scale of the deflector: theta_E of an SIS with sigma = 220 km/s
+        # (an L* elliptical; the honest expectation for this m=18.2 galaxy)
+        pair_theta_e_sis = theta_e_sis_arcsec(220.0, flagship_pair["gal_z"], flagship_pair["qso_z"])
+        log(f"  D1 flagship pair: deflector OBJ {flagship_pair['gal_object_id']} "
+            f"(z={flagship_pair['gal_z']:.3f}, m={flagship_pair['gal_vis_mag']:.2f}) + "
+            f"quasar candidate OBJ {flagship_pair['qso_object_id']} "
+            f"(z={flagship_pair['qso_z']:.3f}, S/N={flagship_pair['qso_snr']:.0f}) "
+            f"at {flagship_pair['sep_arcsec']:.2f}\"")
+        log(f"      SIS theta_E (sigma=220 km/s) = {pair_theta_e_sis:.2f}\": the compact "
+            f"source sits OUTSIDE this radius, so the pair is consistent with either "
+            f"a chance alignment / physical companion or a wider-image lensing "
+            f"configuration -- confirmation needs deeper spectroscopy")
+        summary["pairlens_sep"] = flagship_pair["sep_arcsec"]
+        summary["pairlens_theta_e_sis220"] = pair_theta_e_sis
 
     # --- D2: GC-as-lens alignments from the Part B blind catalogue ------ #
     from astropy.wcs import WCS as _WCS
     from astropy.coordinates import SkyCoord as _SkyCoord
-    resB = results["ngc1399"]
-    wcsB = _WCS(resB["hdr"])
-    catB, magsB = resB["cat"], resB["mags"]
-    concB = catB[:, 3]
-    is_gc = gc_sel["ngc1399"]
-    is_ext = (~((concB > resB["c_lo"]) & (concB < resB["c_hi"]))) & (concB > resB["c_hi"])
-    # extended = concentration above the PSF locus (galaxy-like)
-    gc_idx = np.nonzero(is_gc)[0]
-    ext_idx = np.nonzero(is_ext)[0]
-    gc_world = wcsB.pixel_to_world(catB[gc_idx, 0], catB[gc_idx, 1])
-    ext_world = wcsB.pixel_to_world(catB[ext_idx, 0], catB[ext_idx, 1])
-    gc_alignments = []
-    for i, cw in zip(gc_idx, gc_world):
-        d = ext_world.separation(cw).arcsec
-        for j, dd in zip(ext_idx, d):
-            if GC_EXT_SEP_LO < dd < GC_EXT_SEP_HI:
-                gc_alignments.append(dict(gc_mag=float(magsB[i]), ext_mag=float(magsB[j]),
-                                          sep=round(float(dd), 2), idx_gc=i, idx_ext=j))
-    gc_alignments.sort(key=lambda a: (a["gc_mag"], a["sep"]))
-    log(f"  D2: {len(gc_alignments)} GC x extended-source alignments < "
-        f"{GC_EXT_SEP_HI}\" from the {len(gc_idx)} blind GC candidates")
-    summary["n_gc_ext_alignments"] = len(gc_alignments)
-    gca = gc_alignments[0] if gc_alignments else None
-    gc_lens = None
-    if gca is not None:
-        gx_, gy_ = catB[gca["idx_gc"], :2]
-        gc_ra, gc_dec = (float(v) for v in wcsB.wcs_pix2world(gx_, gy_, 0))
-        # mass from the VIS magnitude: M_V,TO = -7.4 ~ MEAN_GC_MASS; L ~ 10^(-0.4 M)
-        mv = gca["gc_mag"] - FORNAX_DM
-        gc_mass = MEAN_GC_MASS * 10 ** (-0.4 * (mv - MV_TO))
-        gc_theta_e = theta_e_point_mass_z(gc_mass, z_l_fornax, z_s_fornax)
-        gc_lens = dict(gc_mag=gca["gc_mag"], ext_mag=gca["ext_mag"], sep=gca["sep"],
-                       ra=gc_ra, dec=gc_dec, mv=mv, mass=gc_mass, theta_e=gc_theta_e,
-                       iau=wb.iau_style_designation(gc_ra, gc_dec))
-        log(f"      flagship: GC m={gca['gc_mag']:.2f} (M_V={mv:+.2f}, "
-            f"M~{gc_mass:.1e} Msun, {gc_lens['iau']}) with an extended "
-            f"m={gca['ext_mag']:.2f} source at {gca['sep']:.2f}\"")
-        log(f"      point-mass theta_E = {gc_theta_e:.3f}\" (He+18: GCs lens at "
-            f"mas scale -- the alignment is a *candidate*, the ring is far below "
-            f"the 0.18\" VIS PSF)")
-        get_vis_cutout("gclens", gc_ra, gc_dec, 30.0)
-        summary["gclens_mass"] = gc_mass
-        summary["gclens_theta_e"] = gc_theta_e
-        with open(run_dir / "lens_search_gc_alignments.csv", "w", newline="") as fh:
-            w = csv.writer(fh)
-            w.writerow(["gc_vis_mag", "ext_source_vis_mag", "separation_arcsec",
-                        "gc_ra_deg", "gc_dec_deg"])
-            for a in gc_alignments[:50]:
-                x_, y_ = catB[a["idx_gc"], :2]
-                ra_, dec_ = (float(v) for v in wcsB.wcs_pix2world(x_, y_, 0))
-                w.writerow([f"{a['gc_mag']:.2f}", f"{a['ext_mag']:.2f}", f"{a['sep']:.2f}",
-                            f"{ra_:.6f}", f"{dec_:.6f}"])
+    if "ngc1399" in results and "ngc1404" in results:
+        resB = results["ngc1399"]
+        wcsB = _WCS(resB["hdr"])
+        catB, magsB = resB["cat"], resB["mags"]
+        concB = catB[:, 3]
+        is_gc = gc_sel["ngc1399"]
+        is_ext = (~((concB > resB["c_lo"]) & (concB < resB["c_hi"]))) & (concB > resB["c_hi"])
+        # extended = concentration above the PSF locus (galaxy-like)
+        gc_idx = np.nonzero(is_gc)[0]
+        ext_idx = np.nonzero(is_ext)[0]
+        gc_world = wcsB.pixel_to_world(catB[gc_idx, 0], catB[gc_idx, 1])
+        ext_world = wcsB.pixel_to_world(catB[ext_idx, 0], catB[ext_idx, 1])
+        gc_alignments = []
+        for i, cw in zip(gc_idx, gc_world):
+            d = ext_world.separation(cw).arcsec
+            for j, dd in zip(ext_idx, d):
+                if GC_EXT_SEP_LO < dd < GC_EXT_SEP_HI:
+                    gc_alignments.append(dict(gc_mag=float(magsB[i]), ext_mag=float(magsB[j]),
+                                              sep=round(float(dd), 2), idx_gc=i, idx_ext=j))
+        gc_alignments.sort(key=lambda a: (a["gc_mag"], a["sep"]))
+        log(f"  D2: {len(gc_alignments)} GC x extended-source alignments < "
+            f"{GC_EXT_SEP_HI}\" from the {len(gc_idx)} blind GC candidates")
+        summary["n_gc_ext_alignments"] = len(gc_alignments)
+        gca = gc_alignments[0] if gc_alignments else None
+        gc_lens = None
+        if gca is not None:
+            gx_, gy_ = catB[gca["idx_gc"], :2]
+            gc_ra, gc_dec = (float(v) for v in wcsB.wcs_pix2world(gx_, gy_, 0))
+            # mass from the VIS magnitude: M_V,TO = -7.4 ~ MEAN_GC_MASS; L ~ 10^(-0.4 M)
+            mv = gca["gc_mag"] - FORNAX_DM
+            gc_mass = MEAN_GC_MASS * 10 ** (-0.4 * (mv - MV_TO))
+            gc_theta_e = theta_e_point_mass_z(gc_mass, z_l_fornax, z_s_fornax)
+            gc_lens = dict(gc_mag=gca["gc_mag"], ext_mag=gca["ext_mag"], sep=gca["sep"],
+                           ra=gc_ra, dec=gc_dec, mv=mv, mass=gc_mass, theta_e=gc_theta_e,
+                           iau=wb.iau_style_designation(gc_ra, gc_dec))
+            log(f"      flagship: GC m={gca['gc_mag']:.2f} (M_V={mv:+.2f}, "
+                f"M~{gc_mass:.1e} Msun, {gc_lens['iau']}) with an extended "
+                f"m={gca['ext_mag']:.2f} source at {gca['sep']:.2f}\"")
+            log(f"      point-mass theta_E = {gc_theta_e:.3f}\" (He+18: GCs lens at "
+                f"mas scale -- the alignment is a *candidate*, the ring is far below "
+                f"the 0.18\" VIS PSF)")
+            get_vis_cutout("gclens", gc_ra, gc_dec, 30.0)
+            summary["gclens_mass"] = gc_mass
+            summary["gclens_theta_e"] = gc_theta_e
+            with open(run_dir / "lens_search_gc_alignments.csv", "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["gc_vis_mag", "ext_source_vis_mag", "separation_arcsec",
+                            "gc_ra_deg", "gc_dec_deg"])
+                for a in gc_alignments[:50]:
+                    x_, y_ = catB[a["idx_gc"], :2]
+                    ra_, dec_ = (float(v) for v in wcsB.wcs_pix2world(x_, y_, 0))
+                    w.writerow([f"{a['gc_mag']:.2f}", f"{a['ext_mag']:.2f}", f"{a['sep']:.2f}",
+                                f"{ra_:.6f}", f"{dec_:.6f}"])
 
+    else:
+        log("  WARNING: D2 skipped (Part B imaging unavailable)")
+        gc_alignments = []
+        gc_lens = None
     # --- D3: massive-galaxy arc search ----------------------------------- #
     # deflectors: brightest galaxies from the cached D1 catalogue, 0.2<z<0.6
-    gal_rows = _dedupe_spe(_tap_cached("", run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv")
+    gal_rows = _dedupe_spe(_tap_cached("", run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv",
+                                       timeout=180.0)
                            ) if (run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv").exists() else []
     arc_sel = [g for g in gal_rows
                if ARC_ZMIN < float(g["spe_z"]) < ARC_ZMAX
@@ -1116,18 +1188,22 @@ def main(argv=None):
         label = f"arc{k:02d}"
         try:
             fp = get_vis_cutout(label, float(g["ra"]), float(g["dec"]), 15.0,
-                                min_radius=15.0)   # search annulus needs 15"
+                                min_radius=15.0, attempts=3)  # annulus needs 15"
         except RuntimeError as exc:
             log(f"      {label}: cutout unavailable ({exc})")
             continue
         if fp is None:                       # archive down for this field
             log(f"      {label}: cutout unavailable, field skipped")
             continue
-        r = arc_search_field(fp, deflector=dict(object_id=int(g["object_id"]),
-                                                z=float(g["spe_z"]),
-                                                ra=float(g["ra"]), dec=float(g["dec"]),
-                                                flux_ujy=float(g["flux_detection_total"]),
-                                                vis_mag=_uJy_to_mag(g["flux_detection_total"])))
+        try:
+            r = arc_search_field(fp, deflector=dict(object_id=int(g["object_id"]),
+                                                    z=float(g["spe_z"]),
+                                                    ra=float(g["ra"]), dec=float(g["dec"]),
+                                                    flux_ujy=float(g["flux_detection_total"]),
+                                                    vis_mag=_uJy_to_mag(g["flux_detection_total"])))
+        except Exception as exc:       # one pathological field never kills the run
+            log(f"      {label}: arc search failed ({exc})")
+            continue
         if r is not None:
             arc_results.append(r)
             for c in r["arc_candidates"]:
@@ -1232,101 +1308,105 @@ def main(argv=None):
     else:
         log("  WARNING: skipping figure 01 (no imaging)")
 
-    # --- Figure 02: GC population (house style, cf. examples/04) --------- #
-    fig = plt.figure(figsize=(17.5, 6.2))
-    gs = fig.add_gridspec(1, 3, width_ratios=[1.1, 0.8, 1.1], wspace=0.27,
-                          left=0.055, right=0.985, top=0.78, bottom=0.185)
-    axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
-    ax = axs[0]
-    err_d = np.sqrt(np.maximum(prof_all[:, 2], 1.0)) / prof_all[:, 3]
-    ax.errorbar(r_mid, prof_all[:, 1], yerr=err_d, fmt="o-", color=C_DATA,
-                ms=5, elinewidth=1.1, capsize=2, zorder=3,
-                label="GC candidates (raw)")
-    ax.plot(r_mid[okp], dens[okp], "s--", color=C_LIT, ms=5, zorder=4,
-            label="background-subtracted")
-    ax.axhline(bkg, color="0.35", ls="--", lw=1.0,
-               label=f"control field {bkg:.1f} arcmin$^{{-2}}$")
-    ax.set_xscale("log"); ax.set_yscale("log")
-    ax.set_xlim(0.8 * r_mid.min(), 1.3 * r_mid.max())
-    ax.set_ylim(0.3, 2.2 * np.nanmax(prof_all[:, 1] + err_d))
-    ax.set_xlabel(r"radius from NGC 1399 [$''$]")
-    ax.set_ylabel(r"surface density [arcmin$^{-2}$]")
-    ax.set_title("Radial profile", fontsize=12)
-    ax.grid(alpha=0.2, which="both", lw=0.4)
-    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
-    panel_label(ax, "a")
+    if prof_all is not None:            # needs the Part B photometry
+        # --- Figure 02: GC population (house style, cf. examples/04) --------- #
+        fig = plt.figure(figsize=(17.5, 6.2))
+        gs = fig.add_gridspec(1, 3, width_ratios=[1.1, 0.8, 1.1], wspace=0.27,
+                              left=0.055, right=0.985, top=0.78, bottom=0.185)
+        axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
+        ax = axs[0]
+        err_d = np.sqrt(np.maximum(prof_all[:, 2], 1.0)) / prof_all[:, 3]
+        ax.errorbar(r_mid, prof_all[:, 1], yerr=err_d, fmt="o-", color=C_DATA,
+                    ms=5, elinewidth=1.1, capsize=2, zorder=3,
+                    label="GC candidates (raw)")
+        ax.plot(r_mid[okp], dens[okp], "s--", color=C_LIT, ms=5, zorder=4,
+                label="background-subtracted")
+        ax.axhline(bkg, color="0.35", ls="--", lw=1.0,
+                   label=f"control field {bkg:.1f} arcmin$^{{-2}}$")
+        ax.set_xscale("log"); ax.set_yscale("log")
+        ax.set_xlim(0.8 * r_mid.min(), 1.3 * r_mid.max())
+        ax.set_ylim(0.3, 2.2 * np.nanmax(prof_all[:, 1] + err_d))
+        ax.set_xlabel(r"radius from NGC 1399 [$''$]")
+        ax.set_ylabel(r"surface density [arcmin$^{-2}$]")
+        ax.set_title("Radial profile", fontsize=12)
+        ax.grid(alpha=0.2, which="both", lw=0.4)
+        ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+        panel_label(ax, "a")
 
-    ax = axs[1]
-    ax.plot(mag_grid, comp, "o-", ms=4, color=C_ACC)
-    ax.axhline(0.5, color="0.6", ls=":")
-    ax.set_xlabel("VIS AB magnitude of injected point source")
-    ax.set_ylabel("recovered fraction")
-    ax.set_title("Injection completeness", fontsize=12)
-    ax.set_xlim(mag_grid.min() - 0.2, mag_grid.max() + 0.2)
-    ax.set_ylim(0.0, 1.05)
-    ax.grid(alpha=0.2)
-    # completeness decreases with magnitude: interpolate on the reversed arrays
-    order = np.argsort(comp)
-    m50 = float(np.interp(0.5, comp[order], mag_grid[order]))
-    ax.annotate(f"50% at m = {m50:.2f}", xy=(m50, 0.5),
-                xytext=(m50 - 2.4, 0.22), fontsize=9,
-                arrowprops=dict(arrowstyle="->", lw=0.8))
-    panel_label(ax, "b")
-    summary["completeness_m50"] = m50
+        ax = axs[1]
+        ax.plot(mag_grid, comp, "o-", ms=4, color=C_ACC)
+        ax.axhline(0.5, color="0.6", ls=":")
+        ax.set_xlabel("VIS AB magnitude of injected point source")
+        ax.set_ylabel("recovered fraction")
+        ax.set_title("Injection completeness", fontsize=12)
+        ax.set_xlim(mag_grid.min() - 0.2, mag_grid.max() + 0.2)
+        ax.set_ylim(0.0, 1.05)
+        ax.grid(alpha=0.2)
+        # completeness decreases with magnitude: interpolate on the reversed arrays
+        order = np.argsort(comp)
+        m50 = float(np.interp(0.5, comp[order], mag_grid[order]))
+        ax.annotate(f"50% at m = {m50:.2f}", xy=(m50, 0.5),
+                    xytext=(m50 - 2.4, 0.22), fontsize=9,
+                    arrowprops=dict(arrowstyle="->", lw=0.8))
+        panel_label(ax, "b")
+        summary["completeness_m50"] = m50
 
-    ax = axs[2]
-    ax.errorbar(centres, corr, yerr=corr_err, fmt="o", color=C_DATA, ms=5,
-                elinewidth=1.1, capsize=2, zorder=3,
-                label="background- & completeness-corrected")
-    mm = np.linspace(21.5, 26.6, 200)
-    ax.plot(mm, lognormal_gclf(mm, *popt), "-", color=C_LIT, lw=1.6,
-            label="log-normal GCLF fit")
-    ax.axvline(expected_to, color="0.35", ls="--",
-               label=f"expected turnover (Jord\u00e1n+07) {expected_to:.2f}")
-    ax.axvline(m50, color=C_ACC, ls=":", label=f"50% completeness {m50:.2f}")
-    ax.set_xlabel("VIS AB magnitude")
-    ax.set_ylabel("N per 0.25 mag bin (8\u2013235\u2033)")
-    ax.set_title("Globular-cluster luminosity function", fontsize=12)
-    ax.set_xlim(21.5, 26.6)
-    ax.set_yscale("symlog", linthresh=1.0)
-    ax.set_ylim(-2, 2.2 * np.nanmax(corr + corr_err))
-    ax.grid(alpha=0.2)
-    ax.legend(fontsize=8, framealpha=0.9, loc="upper left")
-    ax.text(0.97, 0.60,
-            f"$m_\\mathrm{{TO}} = {m_to:.2f} \\pm {perr[0]:.2f}$\n"
-            f"$\\sigma = {sig_m:.2f} \\pm {perr[1]:.2f}$\n"
-            f"$N_\\mathrm{{GC}}(88'') \\approx {n_in:.0f}$",
-            transform=ax.transAxes, ha="right", va="top", fontsize=9,
-            bbox=dict(boxstyle="round", fc="white", ec="#999999", alpha=0.9))
-    panel_label(ax, "c")
-    fig.suptitle("The globular-cluster system of NGC 1399, measured blind in "
-                 "DR1 VIS imaging", fontsize=13, y=0.97)
-    fig.text(0.055, 0.015,
-             "Blind reduction: block-median background + local-RMS maps, "
-             "VIS-PSF matched-filter detection, star-calibrated concentration "
-             "cut, injection completeness inside the analysed annulus.\n"
-             "Control field: NGC 1404 annulus (its intracluster GCs bias the "
-             "fitted turnover bright). Expected turnover m$_{TO}$ = 24.07; "
-             "N$_{GC}$ to 45$'$: ~3300 (Dirsch+03: 6450$\\pm$700).\n"
-             "References: Dirsch et al. 2003 (arXiv:astro-ph/0301223); "
-             "Jord\u00e1n et al. 2007 (ApJS 169, 213); Blakeslee et al. 2009 "
-             "(ApJ 694, 556); Bertin & Arnouts 1996 (A&AS 117, 393).",
-             fontsize=8, color="#555555")
-    fig.savefig(run_dir / "02_gc_population.png", dpi=180)
-    plt.close(fig)
+        ax = axs[2]
+        ax.errorbar(centres, corr, yerr=corr_err, fmt="o", color=C_DATA, ms=5,
+                    elinewidth=1.1, capsize=2, zorder=3,
+                    label="background- & completeness-corrected")
+        mm = np.linspace(21.5, 26.6, 200)
+        ax.plot(mm, lognormal_gclf(mm, *popt), "-", color=C_LIT, lw=1.6,
+                label="log-normal GCLF fit")
+        ax.axvline(expected_to, color="0.35", ls="--",
+                   label=f"expected turnover (Jord\u00e1n+07) {expected_to:.2f}")
+        ax.axvline(m50, color=C_ACC, ls=":", label=f"50% completeness {m50:.2f}")
+        ax.set_xlabel("VIS AB magnitude")
+        ax.set_ylabel("N per 0.25 mag bin (8\u2013235\u2033)")
+        ax.set_title("Globular-cluster luminosity function", fontsize=12)
+        ax.set_xlim(21.5, 26.6)
+        ax.set_yscale("symlog", linthresh=1.0)
+        ax.set_ylim(-2, 2.2 * np.nanmax(corr + corr_err))
+        ax.grid(alpha=0.2)
+        ax.legend(fontsize=8, framealpha=0.9, loc="upper left")
+        ax.text(0.97, 0.60,
+                f"$m_\\mathrm{{TO}} = {m_to:.2f} \\pm {perr[0]:.2f}$\n"
+                f"$\\sigma = {sig_m:.2f} \\pm {perr[1]:.2f}$\n"
+                f"$N_\\mathrm{{GC}}(88'') \\approx {n_in:.0f}$",
+                transform=ax.transAxes, ha="right", va="top", fontsize=9,
+                bbox=dict(boxstyle="round", fc="white", ec="#999999", alpha=0.9))
+        panel_label(ax, "c")
+        fig.suptitle("The globular-cluster system of NGC 1399, measured blind in "
+                     "DR1 VIS imaging", fontsize=13, y=0.97)
+        fig.text(0.055, 0.015,
+                 "Blind reduction: block-median background + local-RMS maps, "
+                 "VIS-PSF matched-filter detection, star-calibrated concentration "
+                 "cut, injection completeness inside the analysed annulus.\n"
+                 "Control field: NGC 1404 annulus (its intracluster GCs bias the "
+                 "fitted turnover bright). Expected turnover m$_{TO}$ = 24.07; "
+                 "N$_{GC}$ to 45$'$: ~3300 (Dirsch+03: 6450$\\pm$700).\n"
+                 "References: Dirsch et al. 2003 (arXiv:astro-ph/0301223); "
+                 "Jord\u00e1n et al. 2007 (ApJS 169, 213); Blakeslee et al. 2009 "
+                 "(ApJ 694, 556); Bertin & Arnouts 1996 (A&AS 117, 393).",
+                 fontsize=8, color="#555555")
+        fig.savefig(run_dir / "02_gc_population.png", dpi=180)
+        plt.close(fig)
+    else:
+        log("  WARNING: skipping figure 02 (Part B photometry unavailable)")
 
-    # GC candidate catalogue CSV
-    res = results["ngc1399"]
-    with open(run_dir / "gc_candidates_ngc1399.csv", "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["x_px", "y_px", "radius_arcsec", "flux_adus", "vis_ab_mag",
-                    "concentration"])
-        sel = gc_sel["ngc1399"]
-        for i in np.nonzero(sel)[0]:
-            x, y, f_, c_, _ = res["cat"][i]
-            r = math.hypot(x - res["cx"], y - res["cy"]) * res["pix"]
-            w.writerow([int(x), int(y), f"{r:.1f}", f"{f_:.1f}",
-                        f"{res['mags'][i]:.3f}", f"{c_:.3f}"])
+    # GC candidate catalogue CSV (needs the Part B photometry)
+    if "ngc1399" in results and "ngc1399" in gc_sel:
+        res = results["ngc1399"]
+        with open(run_dir / "gc_candidates_ngc1399.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["x_px", "y_px", "radius_arcsec", "flux_adus", "vis_ab_mag",
+                        "concentration"])
+            sel = gc_sel["ngc1399"]
+            for i in np.nonzero(sel)[0]:
+                x, y, f_, c_, _ = res["cat"][i]
+                r = math.hypot(x - res["cx"], y - res["cy"]) * res["pix"]
+                w.writerow([int(x), int(y), f"{r:.1f}", f"{f_:.1f}",
+                            f"{res['mags'][i]:.3f}", f"{c_:.3f}"])
 
     # --- Figure 03: the GC-as-lens alignment, unobstructed --------------- #
     if gc_lens is not None:
@@ -1501,31 +1581,36 @@ def main(argv=None):
                           left=0.05, right=0.985, top=0.78, bottom=0.20)
     axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
     ax = axs[0]
-    seps = np.array([p["sep_arcsec"] for p in pairs])
-    gmags = np.array([p["gal_vis_mag"] for p in pairs])
-    qzs = np.array([p["qso_z"] for p in pairs])
-    sc = ax.scatter(seps, gmags, c=qzs, cmap="viridis", s=42,
-                    edgecolor="k", linewidths=0.4, zorder=3)
-    ax.plot([flagship_pair["sep_arcsec"]], [flagship_pair["gal_vis_mag"]],
-            marker="*", ms=17, color=C_DATA, mec="k", mew=0.8, zorder=5,
-            ls="none", label=f"flagship pair {flagship_pair['sep_arcsec']:.2f}\"")
-    ax.set_xlim(0.2, 2.1)
-    ax.set_ylim(np.max(gmags) + 0.4, np.min(gmags) - 0.4)  # inverted: bright up
-    ax.set_xlabel("pair separation [arcsec]")
-    ax.set_ylabel("deflector $m_\\mathrm{VIS}$ [mag]")
-    ax.set_title(f"D1: {len(seps)} quasar $\\times$ galaxy close pairs",
-                 fontsize=12)
-    ax.grid(alpha=0.2)
-    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
-    cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
-    cb.set_label("quasar SPE $z$", fontsize=9)
-    ax.text(0.03, 0.72,
-            "21,353 deep-field QSO candidates ($z>1.5$)\n"
-            "$\\times$ 1,178 bright deflectors ($0.2<z<1.0$)\n"
-            "EDF-N, 0.3$^\\circ$ cone; separations 0.3\u20132.0\"",
-            transform=ax.transAxes, ha="left", va="top", fontsize=8,
-            color="0.25")
-    panel_label(ax, "a")
+    if pairs:                              # needs the D1 TAP search
+        seps = np.array([p["sep_arcsec"] for p in pairs])
+        gmags = np.array([p["gal_vis_mag"] for p in pairs])
+        qzs = np.array([p["qso_z"] for p in pairs])
+        sc = ax.scatter(seps, gmags, c=qzs, cmap="viridis", s=42,
+                        edgecolor="k", linewidths=0.4, zorder=3)
+        ax.plot([flagship_pair["sep_arcsec"]], [flagship_pair["gal_vis_mag"]],
+                marker="*", ms=17, color=C_DATA, mec="k", mew=0.8, zorder=5,
+                ls="none", label=f"flagship pair {flagship_pair['sep_arcsec']:.2f}\"")
+        ax.set_xlim(0.2, 2.1)
+        ax.set_ylim(np.max(gmags) + 0.4, np.min(gmags) - 0.4)  # inverted: bright up
+        ax.set_xlabel("pair separation [arcsec]")
+        ax.set_ylabel("deflector $m_\\mathrm{VIS}$ [mag]")
+        ax.set_title(f"D1: {len(seps)} quasar $\\times$ galaxy close pairs",
+                     fontsize=12)
+        ax.grid(alpha=0.2)
+        ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+        cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
+        cb.set_label("quasar SPE $z$", fontsize=9)
+        ax.text(0.03, 0.72,
+                "21,353 deep-field QSO candidates ($z>1.5$)\n"
+                "$\\times$ 1,178 bright deflectors ($0.2<z<1.0$)\n"
+                "EDF-N, 0.3$^\\circ$ cone; separations 0.3\u20132.0\"",
+                transform=ax.transAxes, ha="left", va="top", fontsize=8,
+                color="0.25")
+        panel_label(ax, "a")
+    else:
+        ax.text(0.5, 0.5, "D1 unavailable (archive/TAP)",
+                transform=ax.transAxes, ha="center", va="center",
+                fontsize=10, color="0.35")
 
     ax_c = axs[1]
     # arc candidates vs the PSF elongation locus
@@ -1800,8 +1885,10 @@ def main(argv=None):
         w.writerow(["single globular cluster (most massive)", "1e7 Msun",
                     f"{theta_e_point_mass_z(1e7, z_l_fornax, z_s_fornax):.2e}",
                     "this work"])
-        w.writerow(["NGC 1399 GC system (total)", f"{n_total:.0f} clusters ~ {m_gc_tot:.1e} Msun",
-                    "n/a (system is not a single lens)", "this work / Dirsch+03"])
+        if n_total is not None:
+            w.writerow(["NGC 1399 GC system (total)",
+                        f"{n_total:.0f} clusters ~ {m_gc_tot:.1e} Msun",
+                        "n/a (system is not a single lens)", "this work / Dirsch+03"])
         w.writerow(["NGC 6505 lens galaxy (mass inside 2.1 kpc)", "~2e11 Msun",
                     f"{NGC6505['theta_e']}", "O'Riordan et al. 2025"])
         w.writerow(["DR1 ECLIPSE median lens", f"log M* = {ECLIPSE['log_mstar']}",
@@ -1839,6 +1926,10 @@ def main(argv=None):
     for k, v in summary.items():
         log(f"  {k}: {v}")
 
+    produced = sorted(p.name for p in run_dir.glob("[0-9][0-9]_*.png"))
+    summary["figures_produced"] = produced
+    log("  figures produced this run: "
+        + (", ".join(produced) if produced else "NONE (see warnings above)"))
     with open(run_dir / "ex6_summary.json", "w") as fh:
         json.dump(summary, fh, indent=1, default=str)
     log("done.")

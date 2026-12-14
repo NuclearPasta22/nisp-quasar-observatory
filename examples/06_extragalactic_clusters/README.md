@@ -222,7 +222,21 @@ python examples/06_extragalactic_clusters/make_extragalactic_demo.py --run-dir <
 
 Downloads (and caches in `<dir>/_cache`) the DR1 VIS cutouts, the pair's NISP
 spectra, and the TAP search catalogues (cached as CSV, so repeat runs skip the
-archive); everything else is computed locally. The cutout service is
-intermittent (HTTP 500 / blank FITS happen); the script retries 5x with 3 s
-sleep and skips unrecoverable fields rather than failing. No new dependencies
-beyond the core workbench requirements.
+archive); everything else is computed locally. No new dependencies beyond the
+core workbench requirements.
+
+Robustness (the archive *is* intermittent -- HTTP 500s and blank FITS are
+routine):
+
+- every download is validated before use; failures are retried with backoff
+  and a radius-fallback ladder, and a figure whose imaging cannot be fetched
+  is skipped with a logged warning -- the run always completes and prints a
+  `figures produced this run:` manifest at the end;
+- if the TAP queries fail, the search falls back to the committed
+  catalogues shipped with this example, so the statistics figures work even
+  offline;
+- `--no-download` runs fully offline (cache + committed catalogues only;
+  imaging-dependent figures are skipped).
+
+A full first run takes ~10-20 minutes (dominated by archive transfers); with a
+warm cache it is ~2-3 minutes.

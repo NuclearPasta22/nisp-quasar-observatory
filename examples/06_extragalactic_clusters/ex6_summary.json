@@ -21,10 +21,21 @@
  "gclens_theta_e": 0.028133015718345193,
  "arc_r": 0.83,
  "arc_sigma_implied": 214.28134830091747,
- "n_arc_fields": 16,
+ "n_arc_fields": 17,
  "n_arc_candidates": 10,
  "completeness_m50": 23.94375,
  "theta_e_qso_halo": 1.8659790953303994,
  "theta_e_gc_max": 0.06305687962270096,
- "theta_e_gc_mean": 0.010921771927327267
+ "theta_e_gc_mean": 0.010921771927327267,
+ "figures_produced": [
+  "01_ngc1399_vis_field.png",
+  "02_gc_population.png",
+  "03_gclens_vis.png",
+  "04_quasarlens_vis.png",
+  "05_quasarlens_spectra.png",
+  "06_galaxylens_vis.png",
+  "07_lens_search_statistics.png",
+  "08_lensing_regime.png",
+  "09_lens_sample_statistics.png"
+ ]
 }
