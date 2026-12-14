@@ -169,20 +169,28 @@ suppress outlier flux, followed by midtone-transfer-function (MTF) scaling
 with the stretch factor solved so the mean scaled value is 0.2 - this keeps
 faint GCs, lensed companions and arc candidates visible next to bright
 deflector cores, where a plain percentile-asinh stretch washes them out
-(colourbar, 2" scale bar, RA/Dec title - the standard workbench image style):
+(colourbar, 2" scale bar, RA/Dec title - the standard workbench image style).
+The showcase fields are wide (60-81" for the lens systems, 351"x522" for the
+NGC 1399 field) so each system sits in its environment instead of filling the
+frame; the arc SEARCH itself still runs on its methodological 15" stamp.
+Data control: every downloaded cutout is validated (readable 2-D image,
+>=30% valid pixels) before use, each showcase gets a logged QC record (field
+of view, pixel scale, valid fraction, target framing), the archive service
+gets 6 attempts with a radius-fallback ladder, and a figure whose imaging
+cannot be fetched is skipped with a warning instead of aborting the run.
 
 | File | Object | OBJ_ID / designation |
 |---|---|---|
-| `03_gclens_vis.png` | entire globular cluster (m_VIS = 22.02, ~2.0e6 Msun) with the extended m = 24.50 background source 1.04" away - both visible, no marker | provisional `NQO J033827.7-352721`; blind Part B/D2 candidate |
-| `04_quasarlens_vis.png` | deflector galaxy (z = 0.763, m = 18.23) + z = 6.071 quasar candidate at 1.72" separation | deflector OBJ_ID 2690522872661859732, quasar OBJ_ID 2690532203661862668; provisional `NQO J175612.5+661110` |
-| `06_galaxylens_vis.png` | massive-lens candidate: raw VIS + azimuthal-residual panel showing the tangential blob at r = 0.83" (sigma ~ 214 km/s if it traces theta_E) | OBJ_ID 2694469876661119153; provisional `NQO J175747.3+660643` |
-| `01_ngc1399_vis_field.png` | NGC 1399 and its globular-cluster swarm | 260" DR1 VIS cutout, no overlay |
+| `03_gclens_vis.png` | entire globular cluster (m_VIS = 22.02, ~2.0e6 Msun) with the extended m = 24.50 background source 1.04" away - 60" field, GC clearly visible near centre; the m = 24.5 companion that is distinct on the 15" search stamp is at the resolution limit of the wide display | provisional `NQO J033827.7-352721`; blind Part B/D2 candidate |
+| `04_quasarlens_vis.png` | deflector galaxy (z = 0.763, m = 18.23) + z = 6.071 quasar candidate at 1.72" separation - 80" field | deflector OBJ_ID 2690522872661859732, quasar OBJ_ID 2690532203661862668; provisional `NQO J175612.5+661110` |
+| `06_galaxylens_vis.png` | massive-lens candidate: wide (81") MTF VIS panel + 15" azimuthal-residual panel showing the tangential blob at r = 0.83" (sigma ~ 214 km/s if it traces theta_E) | OBJ_ID 2694469876661119153; provisional `NQO J175747.3+660643` |
+| `01_ngc1399_vis_field.png` | NGC 1399 and its globular-cluster swarm | 351"x522" DR1 VIS cutout, no overlay |
 
 ## Figures
 
 | File | What it shows |
 |---|---|
-| `01_ngc1399_vis_field.png` | unobstructed 260" VIS field: the cD galaxy and its GC system |
+| `01_ngc1399_vis_field.png` | unobstructed 351"x522" VIS field: the cD galaxy and its GC system |
 | `02_gc_population.png` | GC radial profile + injection completeness + GCLF fit vs Jordan+07 expectation |
 | `03_gclens_vis.png` | the globular-cluster lens candidate, unobstructed |
 | `04_quasarlens_vis.png` | the galaxy + z=6.07 quasar candidate close pair, unobstructed |

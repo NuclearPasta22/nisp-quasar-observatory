@@ -192,24 +192,88 @@ def log(msg: str) -> None:
 # --------------------------------------------------------------------------- #
 # Data download (cached)                                                      #
 # --------------------------------------------------------------------------- #
-def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1"):
-    """Fetch (or reuse) a VIS mosaic cutout; returns the FITS path."""
+def get_vis_cutout(label, ra, dec, radius_arcsec, release="dr1", min_radius=None):
+    """Fetch (or reuse) a VIS mosaic cutout; returns the FITS path or None.
+
+    Data control: every downloaded file is validated (readable 2-D image,
+    meaningful valid-pixel fraction) before it is accepted -- the archive
+    intermittently returns empty or corrupt files, and a bad cutout must
+    never silently enter the figures.  On repeated failure this returns
+    None (callers skip the affected figure with a logged warning) instead
+    of raising, so one flaky archive response can never abort the whole
+    run and leave no plots at all.
+    """
     out = CACHE / f"{label}_vis_{radius_arcsec:g}.fits"
-    if out.exists() and out.stat().st_size > 1000:
+    if out.exists() and _cutout_is_valid(out):
         return out
     last = None
-    for attempt in range(5):
+    # radius fallback ladder: the cutout service occasionally fails on the
+    # largest cutouts of a mosaic while serving smaller ones fine, so a
+    # degraded (but still wide) field beats no figure at all.  ``min_radius``
+    # pins the floor: analysis fields (e.g. the 15" arc-search stamp) must
+    # keep their methodological size and are never degraded.
+    floor_r = min_radius if min_radius is not None else 0.35 * radius_arcsec
+    radii = [radius_arcsec, radius_arcsec]
+    if radius_arcsec > floor_r:
+        mid = max(0.6 * radius_arcsec, floor_r)
+        radii += [mid, mid]
+        if mid > floor_r:
+            radii += [floor_r, floor_r]
+    for attempt, r_try in enumerate(radii):
+        out = CACHE / f"{label}_vis_{r_try:g}.fits"
         try:
             mosaic = wb.find_covering_mosaic(ra, dec, release=release, instrument="VIS")
             if mosaic is None:
                 raise RuntimeError(f"no VIS mosaic covers RA={ra:.5f} Dec={dec:+.5f}")
-            wb.fetch_image_cutout(ra, dec, radius_arcsec, mosaic, "VIS", out)
-            return out
+            wb.fetch_image_cutout(ra, dec, r_try, mosaic, "VIS", out)
+            if _cutout_is_valid(out):
+                if r_try != radius_arcsec:
+                    log(f"  [{label}] fell back to a {r_try:g}\" field after "
+                        "the full-size request kept failing")
+                return out
+            raise RuntimeError("downloaded cutout failed validation "
+                               "(empty / no valid pixels)")
         except Exception as exc:            # transient archive hiccups are common
             last = exc
-            log(f"  [{label}] attempt {attempt + 1} failed: {exc}")
-            time.sleep(3)
-    raise RuntimeError(f"could not fetch cutout for {label}: {last}")
+            out.unlink(missing_ok=True)     # never keep a rejected file
+            log(f"  [{label}] attempt {attempt + 1} ({r_try:g}\") failed: {exc}")
+            time.sleep(3 + 2 * attempt)
+    log(f"  WARNING: [{label}] cutout unavailable after retries ({last}); "
+        "the affected figure will be skipped")
+    return None
+
+
+def _cutout_is_valid(fits_path):
+    """Data control for a downloaded cutout: 2-D image, mostly valid pixels."""
+    try:
+        data, _hdr = read_cutout(fits_path)
+    except Exception:
+        return False
+    if data.size < 400:                     # reject stub/blank responses
+        return False
+    valid = np.isfinite(data) & (data != 0.0)
+    return float(valid.mean()) >= 0.30      # mosaic padding at edges is normal
+
+
+def qc_showcase_cutout(fits_path, ra, dec, label):
+    """Log the data-control record for a showcase cutout.
+
+    Reports field of view, pixel scale, valid-pixel fraction and whether
+    the target lands inside the frame with margin -- the checks that keep
+    the showcase images honest (object centred, not clipped, not blank).
+    """
+    data, hdr = read_cutout(fits_path)
+    valid = np.isfinite(data) & (data != 0.0)
+    pix = abs(hdr["CD1_1"]) * 3600.0
+    from astropy.wcs import WCS
+    px, py = (float(v) for v in WCS(hdr).wcs_world2pix(ra, dec, 0))
+    ny, nx = data.shape
+    inside = (0.1 * nx <= px <= 0.9 * nx) and (0.1 * ny <= py <= 0.9 * ny)
+    log(f"  [QC] {label}: {nx}x{ny} px = {nx * pix:.0f}\" x {ny * pix:.0f}\" FoV, "
+        f"{pix:.2f}\"/px, valid {100 * valid.mean():.0f}%, "
+        f"target at px ({px:.1f}, {py:.1f}) "
+        f"{'centre-margin OK' if inside else 'NEAR EDGE -- check framing'}")
+    return inside
 
 
 def get_spectrum(obj_id):
@@ -268,8 +332,9 @@ def local_noise_map(data, block=256, valid=None):
     dm = np.where(valid, data, np.nan) if valid is not None else data
     resid = dm - block_map(data, block=64, method="median", valid=valid)
     ny, nx = data.shape
-    by, bx = ny // block, nx // block
-    trimmed = resid[:by * block, :bx * block].reshape(by, block, bx, block)
+    blk = min(block, ny, nx)                      # tiny cutouts: one block
+    by, bx = max(1, ny // blk), max(1, nx // blk)
+    trimmed = resid[:by * blk, :bx * blk].reshape(by, blk, bx, blk)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
         med = np.nanmedian(trimmed, axis=(1, 3), keepdims=True)
@@ -278,6 +343,12 @@ def local_noise_map(data, block=256, valid=None):
     if good.any():
         floor = np.median(rms[good])
         rms = np.where(good, rms, floor)          # invalid blocks -> typical noise
+    else:
+        # degenerate cutout (no block yields a usable RMS -- e.g. a mostly
+        # blank archive response that slipped past validation): fall back to
+        # a constant, finite noise floor instead of crashing downstream
+        floor = 1e-3
+        rms = np.full_like(rms, floor)
     rms = ndimage.median_filter(rms, size=3)      # de-spike single blocks
     # mosaic gap-fill regions are interpolated and nearly noiseless; treat any
     # block quieter than a quarter of the typical noise as non-photometric
@@ -771,6 +842,9 @@ def main(argv=None):
         log(f"  {name}: fetching 260\"/150\" VIS cutout ...")
         radius = 260.0 if name == "ngc1399" else 150.0
         f = get_vis_cutout(name, gal["ra"], gal["dec"], radius)
+        if f is None:
+            raise RuntimeError(f"{name}: DR1 VIS imaging unavailable after "
+                               "retries -- Part B photometry cannot run")
         data, hdr = read_cutout(f)
         # mosaic cutouts are zero-padded outside the covered footprint: those
         # pixels must never enter detection, photometry or area counts
@@ -944,7 +1018,10 @@ def main(argv=None):
     flagship_pair = pick_flagship_pair(pairs)
     if flagship_pair is None:
         raise RuntimeError("close-pair search returned no pairs -- check TAP cache")
-    fp_pair = get_vis_cutout("pairlens", flagship_pair["gal_ra"], flagship_pair["gal_dec"], 15.0)
+    fp_pair = get_vis_cutout("pairlens", flagship_pair["gal_ra"], flagship_pair["gal_dec"], 40.0)
+    if fp_pair is not None:
+        qc_showcase_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
+                           "pairlens (fig 04)")
     spec_pair = {}
     for role in ("gal", "qso"):
         try:
@@ -1010,7 +1087,7 @@ def main(argv=None):
         log(f"      point-mass theta_E = {gc_theta_e:.3f}\" (He+18: GCs lens at "
             f"mas scale -- the alignment is a *candidate*, the ring is far below "
             f"the 0.18\" VIS PSF)")
-        get_vis_cutout("gclens", gc_ra, gc_dec, 10.0)
+        get_vis_cutout("gclens", gc_ra, gc_dec, 30.0)
         summary["gclens_mass"] = gc_mass
         summary["gclens_theta_e"] = gc_theta_e
         with open(run_dir / "lens_search_gc_alignments.csv", "w", newline="") as fh:
@@ -1038,9 +1115,13 @@ def main(argv=None):
     for k, g in enumerate(arc_sel):
         label = f"arc{k:02d}"
         try:
-            fp = get_vis_cutout(label, float(g["ra"]), float(g["dec"]), 15.0)
+            fp = get_vis_cutout(label, float(g["ra"]), float(g["dec"]), 15.0,
+                                min_radius=15.0)   # search annulus needs 15"
         except RuntimeError as exc:
             log(f"      {label}: cutout unavailable ({exc})")
+            continue
+        if fp is None:                       # archive down for this field
+            log(f"      {label}: cutout unavailable, field skipped")
             continue
         r = arc_search_field(fp, deflector=dict(object_id=int(g["object_id"]),
                                                 z=float(g["spe_z"]),
@@ -1082,20 +1163,26 @@ def main(argv=None):
             f"sigma_SIS implied ~{sig_imp:.0f} km/s if the blob radius ~ theta_E")
         summary["arc_r"] = c["r_arcsec"]
         summary["arc_sigma_implied"] = sig_imp
-        # residual diagnostic figure
-        data_a, hdr_a = read_cutout(get_vis_cutout("arcshow", d["ra"], d["dec"], 15.0))
-        valid_a = np.isfinite(data_a) & (data_a != 0.0)
-        _, med_a, _ = sigma_clipped_stats(data_a[valid_a], sigma=3.0, maxiters=5)
-        sub_a = np.where(valid_a, data_a - med_a, 0.0)
-        bkg_a = block_map(sub_a, block=64, method="median", valid=valid_a)
-        resid_a = np.where(valid_a, sub_a - bkg_a, 0.0)
-        noise_a = local_noise_map(sub_a, valid=valid_a)
-        dres_a = azimuthal_residual(resid_a, valid_a, r["deflector"]["x"],
-                                    r["deflector"]["y"], ARC_ANN_HI + 2.5,
-                                    abs(hdr_a["CD1_1"]) * 3600.0)
-        np.save(run_dir / "_cache" / "arcshow_residual.npy", dres_a)
-        np.save(run_dir / "_cache" / "arcshow_resid_raw.npy", resid_a)
-        np.save(run_dir / "_cache" / "arcshow_hdr.npy", np.array([abs(hdr_a["CD1_1"]) * 3600.0]))
+        # residual diagnostic figure (skip gracefully if the archive is down)
+        fshow = get_vis_cutout("arcshow", d["ra"], d["dec"], 15.0)
+        if fshow is None:
+            log("      WARNING: no showcase field for the flagship arc; "
+                "figure 06 will be skipped")
+            arc_showcase = None
+        else:
+            data_a, hdr_a = read_cutout(fshow)
+            valid_a = np.isfinite(data_a) & (data_a != 0.0)
+            _, med_a, _ = sigma_clipped_stats(data_a[valid_a], sigma=3.0, maxiters=5)
+            sub_a = np.where(valid_a, data_a - med_a, 0.0)
+            bkg_a = block_map(sub_a, block=64, method="median", valid=valid_a)
+            resid_a = np.where(valid_a, sub_a - bkg_a, 0.0)
+            noise_a = local_noise_map(sub_a, valid=valid_a)
+            dres_a = azimuthal_residual(resid_a, valid_a, r["deflector"]["x"],
+                                        r["deflector"]["y"], ARC_ANN_HI + 2.5,
+                                        abs(hdr_a["CD1_1"]) * 3600.0)
+            np.save(run_dir / "_cache" / "arcshow_residual.npy", dres_a)
+            np.save(run_dir / "_cache" / "arcshow_resid_raw.npy", resid_a)
+            np.save(run_dir / "_cache" / "arcshow_hdr.npy", np.array([abs(hdr_a["CD1_1"]) * 3600.0]))
     with open(run_dir / "lens_search_arc_candidates.csv", "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["field_object_id", "deflector_z", "deflector_vis_mag",
@@ -1113,6 +1200,11 @@ def main(argv=None):
     log("=" * 70)
     log("Figures")
     log("=" * 70)
+    # remove stale figure outputs first: a figure that gets skipped this run
+    # (e.g. its cutout fetch failed) must never leave an outdated PNG behind
+    for old in sorted(run_dir.glob("[0-9][0-9]_*.png")):
+        old.unlink()
+        log(f"  removed stale output {old.name}")
 
     # house plot style (same palette/conventions as examples/04_snr_survey)
     C_DATA, C_LIT, C_GREY, C_MODEL = "#c62828", "#1565c0", "#9e9e9e", "#212121"
@@ -1130,11 +1222,15 @@ def main(argv=None):
 
     # --- Figure 01: unobstructed DR1 VIS field of NGC 1399 --------------- #
     f1399 = get_vis_cutout("ngc1399", NGC1399["ra"], NGC1399["dec"], 260.0)
-    wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
-                           run_dir / "01_ngc1399_vis_field.png",
-                           "NGC 1399 (Fornax cD) \u2014 the point sources around "
-                           "it are its globular-cluster system",
-                           mark_target=False, stretch="mtf")
+    if f1399 is not None:
+        qc_showcase_cutout(f1399, NGC1399["ra"], NGC1399["dec"], "ngc1399 (fig 01)")
+        wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
+                               run_dir / "01_ngc1399_vis_field.png",
+                               "NGC 1399 (Fornax cD) \u2014 the point sources around "
+                               "it are its globular-cluster system",
+                               mark_target=False, stretch="mtf")
+    else:
+        log("  WARNING: skipping figure 01 (no imaging)")
 
     # --- Figure 02: GC population (house style, cf. examples/04) --------- #
     fig = plt.figure(figsize=(17.5, 6.2))
@@ -1234,8 +1330,10 @@ def main(argv=None):
 
     # --- Figure 03: the GC-as-lens alignment, unobstructed --------------- #
     if gc_lens is not None:
-        fgclens = get_vis_cutout("gclens", gc_lens["ra"], gc_lens["dec"], 10.0)
-        wb.render_image_cutout(fgclens, gc_lens["ra"], gc_lens["dec"],
+        fgclens = get_vis_cutout("gclens", gc_lens["ra"], gc_lens["dec"], 30.0)
+        if fgclens is not None:
+            qc_showcase_cutout(fgclens, gc_lens["ra"], gc_lens["dec"], "gclens (fig 03)")
+            wb.render_image_cutout(fgclens, gc_lens["ra"], gc_lens["dec"],
                                run_dir / "03_gclens_vis.png",
                                f"GC-lens candidate {gc_lens['iau']} \u2014 "
                                f"m_VIS={gc_lens['gc_mag']:.2f} GC (M_V={gc_lens['mv']:+.2f}, "
@@ -1244,14 +1342,17 @@ def main(argv=None):
                                mark_target=False, stretch="mtf")
 
     # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
-    wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
-                           run_dir / "04_quasarlens_vis.png",
-                           f"quasar-lens candidate {pair_iau} \u2014 deflector "
-                           f"OBJ {flagship_pair['gal_object_id']} (z={flagship_pair['gal_z']:.3f}, "
-                           f"m={flagship_pair['gal_vis_mag']:.2f}) + quasar candidate "
-                           f"OBJ {flagship_pair['qso_object_id']} (z={flagship_pair['qso_z']:.3f}) "
-                           f"at {flagship_pair['sep_arcsec']:.2f}\"",
-                           mark_target=False, stretch="mtf")
+    if fp_pair is not None:
+        wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
+                               run_dir / "04_quasarlens_vis.png",
+                               f"quasar-lens candidate {pair_iau} \u2014 deflector "
+                               f"OBJ {flagship_pair['gal_object_id']} (z={flagship_pair['gal_z']:.3f}, "
+                               f"m={flagship_pair['gal_vis_mag']:.2f}) + quasar candidate "
+                               f"OBJ {flagship_pair['qso_object_id']} (z={flagship_pair['qso_z']:.3f}) "
+                               f"at {flagship_pair['sep_arcsec']:.2f}\"",
+                               mark_target=False, stretch="mtf")
+    else:
+        log("  WARNING: skipping figure 04 (no imaging)")
 
     # --- Figure 05: NISP spectra of the pair ------------------------------ #
     fig, axs = plt.subplots(2, 1, figsize=(12, 8))
@@ -1310,9 +1411,22 @@ def main(argv=None):
     # and the azimuthal-symmetry residual the arc search actually works on
     # (right) -- the standard presentation of ring-finder detections
     # (More et al. 2016, arXiv:1509.06540).
+    # wide-context showcase field for the display panel (the arc SEARCH
+    # itself stays on its methodological 15\" field, whose residual map is
+    # shown on the right); fall back to the search-sized field if the wide
+    # fetch fails so the figure is still produced
+    farc = None
     if arc_showcase is not None:
         d = arc_showcase["deflector"]
-        farc = get_vis_cutout("arcshow", d["ra"], d["dec"], 15.0)
+        farc = get_vis_cutout("arcshow_wide", d["ra"], d["dec"], 40.0)
+        if farc is not None:
+            qc_showcase_cutout(farc, d["ra"], d["dec"], "arcshow_wide (fig 06)")
+        if farc is None:
+            farc = get_vis_cutout("arcshow", d["ra"], d["dec"], 15.0)
+        if farc is None:
+            log("  WARNING: skipping figure 06 (no imaging)")
+            arc_showcase = None              # skip the whole figure cleanly
+    if arc_showcase is not None and farc is not None:
         data_g, hdr_g = read_cutout(farc)
         fin_g = np.isfinite(data_g)
         dres_g = np.load(run_dir / "_cache" / "arcshow_residual.npy")
