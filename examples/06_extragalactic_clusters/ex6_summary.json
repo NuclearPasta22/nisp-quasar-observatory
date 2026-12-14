@@ -1,0 +1,19 @@
+{
+ "n_lenses": 576,
+ "n_qso_spectra": 483,
+ "n_deflector_spectra": 180,
+ "n_modelled": 314,
+ "ngc1399_n_gc": 538,
+ "ngc1404_n_gc": 744,
+ "control_density": 28.635691907805665,
+ "ngc1399_profile_slope": -1.1329414050818414,
+ "gclf_mto": 23.10893643402791,
+ "gclf_mto_err": 0.33285602228716105,
+ "gclf_sigma": 1.153237539448476,
+ "n_gc_rsafe": 169.70799611629565,
+ "n_gc_total_est": 3293.833015216665,
+ "completeness_m50": 23.94375,
+ "theta_e_qso_halo": 1.8659790953303994,
+ "theta_e_gc_max": 0.06305687962270096,
+ "theta_e_gc_mean": 0.010921771927327267
+}

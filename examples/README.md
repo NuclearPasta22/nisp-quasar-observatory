@@ -1,6 +1,6 @@
 # Worked Examples
 
-Five end-to-end walkthroughs of the pipeline in this repository, on **real
+Six end-to-end walkthroughs of the pipeline in this repository, on **real
 Euclid data** (plus one clearly-labelled synthetic lens demonstration), with
 the actual output files committed so you can see exactly what the tool
 produces before running anything.
@@ -331,64 +331,66 @@ Paper anchors: Han et al. 2019 (arXiv 1809.04196); Geach et al. 2019
 
 ---
 
-## Example 6 - Near-field vs far-field lensing: the Galactic bulge meets Q1 (`06_galactic_lensing/`)
+## Example 6 - Extragalactic star clusters and strong lenses in Euclid DR1 (`06_extragalactic_clusters/`)
 
 **The question:** examples 1-5 work the far end of the lensing regime
-(cosmological hosts, galaxy Einstein rings, ~3e12 h^-1 Msun haloes). Euclid
-also stares at the near end: the Galactic bulge, where the lenses are
-*clusters of stars* and the same Einstein-radius physics plays out 10 orders
-of magnitude in mass lower. This example runs a blind lensing survey on the
-Euclid Galactic Bulge Survey footprint (EGBS, Beaulieu et al. 2026 - nine
-VIS fields, 4.8 deg^2), using Gaia DR3 astrometry because the Q2 EGBS
-catalogues are not in the public TAP (probed empirically, documented in the
-README). It adds a new workbench method - `stellar_cluster_search`, a
-self-contained persistent-cluster search in 5D Gaia astrometric space in the
-spirit of Hunt & Reffert 2023 - computes per-cluster distances, virial
-masses and Einstein radii, tests the lambda_peak-as-pseudo-redshift idea
-against Gaia distances (it is a stellar-population age clock, not a distance
-clock - measured, quantified, honestly reported), fetches the one VIS image
-of the strongest known Euclid lens (NGC 6505, OBJ_ID 2677813028655307424),
-and puts the near-field and far-field lens populations side by side with the
-example-5 bias chain as the far-field anchor.
+(cosmological hosts, galaxy Einstein rings, ~3e12 h^-1 Msun haloes). This
+example works the rest of the ladder with DR1 data only: the star-cluster
+system of *another galaxy* measured blind in VIS imaging, and the strong-lens
+population DR1 already contains, both tied to the example-5 quasar-halo study
+through the point-mass Einstein radius `theta_E = sqrt((4GM/c^2) D_ls/(D_l D_s))`.
+
+Three parts (full science discussion in the example README):
+
+1. **SLDE lenses x Euclid spectroscopy** - of the 576 expert-graded A/B lens
+   candidates from the Q1 Strong Lensing Discovery Engine catalogue
+   (Walmsley et al. 2025, arXiv:2503.15324; Zenodo 15025832), **483 carry an
+   NISP spectrum whose primary SPE solution is QUASAR** (the "several hundred
+   lensed AGN" predicted for DR1 by ECLIPSE, Lines et al. 2026,
+   arXiv:2611.15883) and 180 have a galaxy spectrum with z_spec < 1 at the
+   deflector position.
+2. **Blind globular-cluster photometry of NGC 1399** - SExtractor-style local
+   background + local-RMS maps, matched-filter detection with the VIS PSF,
+   concentration cut calibrated on stars, control field (NGC 1404), source
+   -injection completeness inside the analysis annulus, coverage-corrected
+   radial profile and a log-normal GCLF fit: 538 GC candidates, profile slope
+   -1.1, GCLF width sigma = 1.15 +- 0.77 (Jordan+07: 1.2), ~3300 clusters
+   extrapolated to the Dirsch+03 survey radius (6450 +- 700) - the DR1 mosaic
+   reproduces the published Fornax GCS to within the honestly-stated control
+   -field and extrapolation systematics.
+3. **The lensing regime** - theta_E vs mass from 10^5 Msun clusters
+   (max-mass Fornax GC: 0.06", He et al. 2018 arXiv:1707.01849: star clusters
+   lens at mas scale, as ring perturbers, not rings) through NGC 6505
+   (O'Riordan et al. 2025, arXiv:2502.06505) and the ECLIPSE median (0.85")
+   to the example-5 quasar-bias halo (3e12 h^-1 Msun at z=1.48 -> 1.87" with
+   proper comoving D_ls; angular-diameter distances are never subtracted
+   directly). M_GC/M_halo ~ 1e-4 for NGC 1399 vs the Harris et al. 2017
+   (arXiv:1707.03632) ratio 4.4e-5, within the extrapolation uncertainty.
 
 ```bash
-cd examples/06_galactic_lensing
-python make_galactic_lensing_demo.py <run_dir> [--fields 1,2,3]   # live: Gaia + XP + DR1 cutout + Q1 quasar
-python make_galactic_lensing_demo.py <run_dir> --published        # fallback: published catalogue when the Gaia archive is down
+python examples/06_extragalactic_clusters/make_extragalactic_demo.py --run-dir <dir>
 ```
-
-The committed outputs use `--published` (the Gaia archive was down for the
-whole session this example was built in - every access route probed and
-documented): 21 Baumgardt & Hilker 2018 bulge globular clusters with published
-masses and sigma_0; strongest near-field lens Terzan 5 (1.09e6 Msun, theta_E =
-1.13"); no classical cluster lies inside the EGBS pointings themselves
-(nearest: Terzan 6, 1.23 deg away); pseudo-z falsification via a photometric
-lambda_peak proxy (spread 0.36 vs Hubble-flow z ~ 2e-6).
 
 **Key results in the committed outputs:**
 
 | File | What it shows |
 |---|---|
-| `lensing_near_vs_far.png` | theta_E vs distance (clusters vs NGC 6505 vs example-5 haloes, with mass tracks and the 0.16" VIS line); the 10^6 -> 10^12 Msun mass ladder; microlensing tau vs strong-lens probability (10^5 contrast) |
-| `bulge_clusters.csv` | every recovered group: N, distance, sigma_tan, M_vir, theta_E, strong-lens-regime flag |
-| `lambda_peak_age.png` + `pseudo_z_test.csv` | the pseudo-z test: pseudo-z ~ 1e5 x cosmological z at the same distance and uncorrelated with it -> lambda_peak measures population age, not expansion |
-| `spectra_near_vs_far.png` | Gaia XP cluster composite vs the Q1 NISP RGS quasar spectrum |
-| `ngc6505_vis_labeled.png` | the one VIS cutout: NGC 6505 "Altieri's lens", Euclid OBJ_ID 2677813028655307424, z_l = 0.042, z_s = 0.406, theta_E = 2.5" |
+| `ngc1399_vis_field.png` | unobstructed 260" DR1 VIS field: NGC 1399 and its GC swarm (no marker overlay) |
+| `gc_population.png` | blind GC radial profile + injection completeness + GCLF fit vs the Jordan+07 expectation |
+| `lensing_regime.png` | theta_E vs lens mass across 8 decades, with VIS/HST/VLBI resolution bands and literature anchors |
+| `lens_quasar_spectra.png` | NISP RGS spectra of the two showcase lens candidates (z = 3.394 and z = 4.89 quasar solutions) |
+| `ring_lens_vis.png` | the largest modelled ring with a quasar spectrum: theta_E = 4.31", OBJ_ID 2711813162637737494, provisional NQO J180443.5+634625, unobstructed |
+| `ngc6505_ring_vis.png` | the published NGC 6505 Einstein ring (OBJ_ID 2677813028655307424), unobstructed |
+| `lens_sample_statistics.png` | the 483 quasar-spectrum lenses, modelled theta_E vs z, deflector z_spec < 1 |
+| `gc_candidates_ngc1399.csv` | the blind GC candidate catalogue |
+| `lensing_comparison.csv` | the mass ladder: single GC -> GC system -> NGC 6505 -> ECLIPSE median -> example-5 halo |
 
-The search method is validated by injection recovery (150-member synthetic
-cluster in a 20,000-star bulge field with proper-motion gradient: recovered
-as one group of 152 at 31-sigma coherence; field rejected at 0.3-sigma).
-Central black holes are discussed honestly: the Gaia astrometry used here
-cannot constrain them (no velocity-dispersion data); the realistic Euclid
-route is astrometric/long-timescale microlensing in Q2 time-series data
-(forecasts in arXiv 2612.00156). Q2-ready by design.
+Paper anchors: Walmsley et al. 2025 (arXiv:2503.15324); Lines et al. 2026
+(arXiv:2611.15883); O'Riordan et al. 2025 (arXiv:2502.06505); He et al. 2018
+(arXiv:1707.01849); Harris et al. 2017 (arXiv:1707.03632); Dirsch et al. 2003
+(arXiv:astro-ph/0301223); Jordan et al. 2007 (ApJS 169, 213); Blakeslee et al.
+2009 (ApJ 694, 556); Bertin & Arnouts 1996 (A&AS 117, 393).
 
-Paper anchors: Beaulieu et al. 2026 (arXiv 2606.25883); Hunt & Reffert 2023
-(arXiv 2303.13424); O'Riordan et al. 2025 (arXiv 2502.06505); Worthey 1994;
-Bruzual & Charlot 2003; Conroy 2013; Sumi et al. 2006 / Alcock et al. 2000 /
-Hamollic et al. 2009 (bulge microlensing optical depths).
-
----
 
 ## Reproducing from scratch
 
@@ -398,8 +400,7 @@ cd nisp-quasar-observatory
 pip install -r requirements_nisp.txt
 # then the commands above; Examples 1, 2, 4, 5 and 6 need network access to
 # eas.esac.esa.int (TAP + cutout + spectrum services) and, for Example 5,
-# the ESA Planck archive (lensing products, downloaded once and cached),
-# for Example 6 the Gaia archive (gea.esac.esa.int, TAP + DataLink)
+# the ESA Planck archive (lensing products, downloaded once and cached)
 ```
 
 See the top-level README for the full feature documentation,
