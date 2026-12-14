@@ -1109,6 +1109,20 @@ def main(argv=None):
     log("Figures")
     log("=" * 70)
 
+    # house plot style (same palette/conventions as examples/04_snr_survey)
+    C_DATA, C_LIT, C_GREY, C_MODEL = "#c62828", "#1565c0", "#9e9e9e", "#212121"
+    C_ACC, C_ALT = "#2ca02c", "#ff7f0e"
+
+    def panel_label(ax, letter):
+        """(a)/(b)/(c) panel tag, top-left, outside the data space."""
+        ax.text(0.012, 0.985, f"({letter})", transform=ax.transAxes,
+                fontsize=13, fontweight="bold", va="top", ha="left",
+                color="#212121")
+
+    def footnote(fig, text, x=0.055, y=0.012):
+        """Small grey caption line at the figure foot (repo convention)."""
+        fig.text(x, y, text, fontsize=8, color="#555555", va="bottom")
+
     # --- Figure 01: unobstructed DR1 VIS field of NGC 1399 --------------- #
     f1399 = get_vis_cutout("ngc1399", NGC1399["ra"], NGC1399["dec"], 260.0)
     wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
@@ -1117,62 +1131,86 @@ def main(argv=None):
                            "it are its globular-cluster system",
                            mark_target=False)
 
-    # --- Figure 02: GC population ---------------------------------------- #
-    fig, axs = plt.subplots(1, 3, figsize=(16.5, 5.2))
+    # --- Figure 02: GC population (house style, cf. examples/04) --------- #
+    fig = plt.figure(figsize=(17.5, 6.2))
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.1, 0.8, 1.1], wspace=0.27,
+                          left=0.055, right=0.985, top=0.78, bottom=0.185)
+    axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
     ax = axs[0]
     err_d = np.sqrt(np.maximum(prof_all[:, 2], 1.0)) / prof_all[:, 3]
-    ax.errorbar(r_mid, prof_all[:, 1], yerr=err_d, fmt="o-", color="#1f77b4",
-                label="GC candidates (raw)", capsize=3)
-    ax.axhline(bkg, color="0.35", ls="--",
-               label=f"field background {bkg:.1f} arcmin$^{{-2}}$")
-    ax.plot(r_mid[okp], dens[okp], "s--", color="#d62728", ms=5,
+    ax.errorbar(r_mid, prof_all[:, 1], yerr=err_d, fmt="o-", color=C_DATA,
+                ms=5, elinewidth=1.1, capsize=2, zorder=3,
+                label="GC candidates (raw)")
+    ax.plot(r_mid[okp], dens[okp], "s--", color=C_LIT, ms=5, zorder=4,
             label="background-subtracted")
+    ax.axhline(bkg, color="0.35", ls="--", lw=1.0,
+               label=f"control field {bkg:.1f} arcmin$^{{-2}}$")
     ax.set_xscale("log"); ax.set_yscale("log")
     ax.set_xlim(0.8 * r_mid.min(), 1.3 * r_mid.max())
     ax.set_ylim(0.3, 2.2 * np.nanmax(prof_all[:, 1] + err_d))
-    ax.set_xlabel("radius from NGC 1399 [\u2033]")
-    ax.set_ylabel("surface density [arcmin$^{-2}$]")
-    ax.set_title("GC radial profile (DR1 VIS, matched-filter 6$\\sigma$)", fontsize=10)
-    ax.grid(alpha=0.2)
-    ax.legend(fontsize=8)
+    ax.set_xlabel(r"radius from NGC 1399 [$''$]")
+    ax.set_ylabel(r"surface density [arcmin$^{-2}$]")
+    ax.set_title("Radial profile", fontsize=12)
+    ax.grid(alpha=0.2, which="both", lw=0.4)
+    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    panel_label(ax, "a")
 
     ax = axs[1]
-    ax.plot(mag_grid, comp, "o-", ms=4, color="#2ca02c")
+    ax.plot(mag_grid, comp, "o-", ms=4, color=C_ACC)
     ax.axhline(0.5, color="0.6", ls=":")
     ax.set_xlabel("VIS AB magnitude of injected point source")
     ax.set_ylabel("recovered fraction")
-    ax.set_title("Completeness (source injection, annulus-matched)", fontsize=10)
+    ax.set_title("Injection completeness", fontsize=12)
     ax.set_xlim(mag_grid.min() - 0.2, mag_grid.max() + 0.2)
     ax.set_ylim(0.0, 1.05)
     ax.grid(alpha=0.2)
     # completeness decreases with magnitude: interpolate on the reversed arrays
     order = np.argsort(comp)
     m50 = float(np.interp(0.5, comp[order], mag_grid[order]))
-    ax.annotate(f"50% at m={m50:.2f}", xy=(m50, 0.5), xytext=(m50 - 2.6, 0.32),
-                fontsize=9, arrowprops=dict(arrowstyle="->", lw=0.8))
+    ax.annotate(f"50% at m = {m50:.2f}", xy=(m50, 0.5),
+                xytext=(m50 - 2.4, 0.22), fontsize=9,
+                arrowprops=dict(arrowstyle="->", lw=0.8))
+    panel_label(ax, "b")
     summary["completeness_m50"] = m50
 
     ax = axs[2]
-    ax.errorbar(centres, corr, yerr=corr_err, fmt="o", color="#1f77b4",
-                label="background- & completeness-corrected", capsize=3)
+    ax.errorbar(centres, corr, yerr=corr_err, fmt="o", color=C_DATA, ms=5,
+                elinewidth=1.1, capsize=2, zorder=3,
+                label="background- & completeness-corrected")
     mm = np.linspace(21.5, 26.6, 200)
-    ax.plot(mm, lognormal_gclf(mm, *popt), "-", color="#d62728",
-            label=(f"log-normal fit: m$_{{TO}}$={m_to:.2f}$\\pm${perr[0]:.2f}, "
-                   f"$\\sigma$={sig_m:.2f}$\\pm${perr[1]:.2f}"))
+    ax.plot(mm, lognormal_gclf(mm, *popt), "-", color=C_LIT, lw=1.6,
+            label="log-normal GCLF fit")
     ax.axvline(expected_to, color="0.35", ls="--",
-               label=f"expected turnover (Jord\u00e1n+07, m-M={FORNAX_DM}) {expected_to:.2f}")
-    ax.axvline(m50, color="#2ca02c", ls=":", label=f"50% completeness {m50:.2f}")
+               label=f"expected turnover (Jord\u00e1n+07) {expected_to:.2f}")
+    ax.axvline(m50, color=C_ACC, ls=":", label=f"50% completeness {m50:.2f}")
     ax.set_xlabel("VIS AB magnitude")
-    ax.set_ylabel("N per 0.25 mag bin (in 8\u2013235\u2033)")
-    ax.set_title("Globular-cluster luminosity function of NGC 1399", fontsize=10)
+    ax.set_ylabel("N per 0.25 mag bin (8\u2013235\u2033)")
+    ax.set_title("Globular-cluster luminosity function", fontsize=12)
     ax.set_xlim(21.5, 26.6)
     ax.set_yscale("symlog", linthresh=1.0)
     ax.set_ylim(-2, 2.2 * np.nanmax(corr + corr_err))
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8)
-    fig.suptitle("Part B \u2014 the star-cluster system of another galaxy, measured "
-                 "blind in DR1 VIS (Dirsch+03: N=6450\u00b1700)", fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    ax.legend(fontsize=8, framealpha=0.9, loc="upper left")
+    ax.text(0.97, 0.60,
+            f"$m_\\mathrm{{TO}} = {m_to:.2f} \\pm {perr[0]:.2f}$\n"
+            f"$\\sigma = {sig_m:.2f} \\pm {perr[1]:.2f}$\n"
+            f"$N_\\mathrm{{GC}}(88'') \\approx {n_in:.0f}$",
+            transform=ax.transAxes, ha="right", va="top", fontsize=9,
+            bbox=dict(boxstyle="round", fc="white", ec="#999999", alpha=0.9))
+    panel_label(ax, "c")
+    fig.suptitle("The globular-cluster system of NGC 1399, measured blind in "
+                 "DR1 VIS imaging", fontsize=13, y=0.97)
+    fig.text(0.055, 0.015,
+             "Blind reduction: block-median background + local-RMS maps, "
+             "VIS-PSF matched-filter detection, star-calibrated concentration "
+             "cut, injection completeness inside the analysed annulus.\n"
+             "Control field: NGC 1404 annulus (its intracluster GCs bias the "
+             "fitted turnover bright). Expected turnover m$_{TO}$ = 24.07; "
+             "N$_{GC}$ to 45$'$: ~3300 (Dirsch+03: 6450$\\pm$700).\n"
+             "References: Dirsch et al. 2003 (arXiv:astro-ph/0301223); "
+             "Jord\u00e1n et al. 2007 (ApJS 169, 213); Blakeslee et al. 2009 "
+             "(ApJ 694, 556); Bertin & Arnouts 1996 (A&AS 117, 393).",
+             fontsize=8, color="#555555")
     fig.savefig(run_dir / "02_gc_population.png", dpi=180)
     plt.close(fig)
 
@@ -1212,7 +1250,8 @@ def main(argv=None):
 
     # --- Figure 05: NISP spectra of the pair ------------------------------ #
     fig, axs = plt.subplots(2, 1, figsize=(12, 8))
-    for ax, role, col in ((axs[0], "qso", "#1f77b4"), (axs[1], "gal", "#d62728")):
+    for ax, role, col, letter in ((axs[0], "qso", C_DATA, "a"),
+                                  (axs[1], "gal", C_LIT, "b")):
         fp_spec = spec_pair.get(role)
         if fp_spec is None:
             ax.text(0.5, 0.5, "no published RGS spectrum", transform=ax.transAxes,
@@ -1225,18 +1264,20 @@ def main(argv=None):
             er = np.sqrt(np.maximum(np.asarray(hdu.data["VAR"], float), 0.0)) \
                 * float(hdu.header.get("FSCALE", 1e-16))
         x = wl / 1e4
-        ax.plot(x, fl / 1e-16, lw=1.0, color=col)
-        ax.fill_between(x, (fl - er) / 1e-16, (fl + er) / 1e-16, alpha=0.16,
-                        linewidth=0, color=col)
         z_sp = flagship_pair[f"{role}_z"]
+        role_name = "quasar candidate" if role == "qso" else "deflector galaxy"
+        ax.plot(x, fl / 1e-16, lw=1.0, color=col,
+                label=f"{role_name}, SPE $z = {z_sp:.3f}$")
+        ax.fill_between(x, (fl - er) / 1e-16, (fl + er) / 1e-16, alpha=0.16,
+                        linewidth=0, color=col, label=r"$1\sigma$ error band")
         ax.set_xlim(wl.min() / 1e4, wl.max() / 1e4)
         ax.margins(y=0.3)
         ax.set_xlabel("Observed wavelength [\u00b5m]")
         ax.set_ylabel(r"$f_\lambda$ [$10^{-16}$ erg s$^{-1}$ cm$^{-2}$ \u00c5$^{-1}$]")
-        role_name = "quasar candidate" if role == "qso" else "deflector galaxy"
-        ax.set_title(f"{role_name} \u2014 OBJ_ID {flagship_pair[f'{role}_object_id']} "
-                     f"\u2014 SPE z = {z_sp:.4f}", fontsize=10)
+        ax.set_title(f"{role_name} \u2014 OBJ_ID {flagship_pair[f'{role}_object_id']}",
+                     fontsize=12)
         ax.grid(alpha=0.2)
+        ax.legend(loc="upper right", fontsize=9, framealpha=0.9)
         for rest, name in ((1215.67, "Ly$\\alpha$"), (1549.06, "CIV"),
                            (1908.7, "CIII]"), (2798.75, "MgII"),
                            (6562.8, "H$\\alpha$"), (5006.8, "[OIII]")):
@@ -1245,10 +1286,16 @@ def main(argv=None):
                 ax.axvline(wob, color="0.4", ls="--", lw=0.8)
                 ax.text(wob, ax.get_ylim()[1] * 0.9, name, rotation=90, fontsize=7,
                         va="top", ha="right", color="0.3")
-    fig.suptitle("Part D \u2014 NISP RGS spectra of the flagship close pair: no strong "
-                 "line falls in the 1.19\u20131.90 \u00b5m band at these SPE redshifts, "
-                 "so the solutions are not independently verifiable in-band",
-                 fontsize=10)
+        panel_label(ax, letter)
+    fig.suptitle("NISP RGS spectra of the flagship close-pair components",
+                 fontsize=13, y=0.97)
+    fig.text(0.05, 0.012,
+             "Caveat: the RGS band (1.19\u20131.90 \u00b5m) contains no strong "
+             "emission line at these SPE redshifts, so the SPE solutions are "
+             "not independently verifiable in-band \u2014 stated as a limitation.\n"
+             "Continuum levels: quasar candidate ~0.07, deflector galaxy ~1.16 "
+             "($10^{-16}$ erg s$^{-1}$ cm$^{-2}$ \u00c5$^{-1}$).",
+             fontsize=8, color="#555555")
     fig.tight_layout(rect=(0, 0, 1, 0.94))
     fig.savefig(run_dir / "05_quasarlens_spectra.png", dpi=180)
     plt.close(fig)
@@ -1263,16 +1310,15 @@ def main(argv=None):
         farc = get_vis_cutout("arcshow", d["ra"], d["dec"], 15.0)
         data_g, hdr_g = read_cutout(farc)
         fin_g = np.isfinite(data_g)
-        vmin_g, vmax_g = np.nanpercentile(data_g[fin_g], [1.0, 99.5])
         dres_g = np.load(run_dir / "_cache" / "arcshow_residual.npy")
         pix_g = abs(hdr_g["CD1_1"]) * 3600.0
-        fig, (axl, axr) = plt.subplots(1, 2, figsize=(12.8, 6.6))
-        for ax, img, sub in ((axl, data_g, "VIS cutout"),
-                             (axr, dres_g, "azimuthal residual")):
-            v0, v1 = np.nanpercentile(img[np.isfinite(img)], [1.0, 99.8 if ax is axr else 99.5])
+        fig, (axl, axr) = plt.subplots(1, 2, figsize=(15.5, 7.0))
+        for ax, img, hi_pct in ((axl, data_g, 99.5), (axr, dres_g, 99.8)):
+            v0, v1 = np.nanpercentile(img[np.isfinite(img)], [1.0, hi_pct])
             im = ax.imshow(np.arcsinh(np.clip((img - v0) / (v1 - v0), 0.0, None)),
                            origin="lower", cmap="gray", aspect="equal")
-            fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="arcsinh(flux)")
+            cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+            cb.set_label("arcsinh(flux)", fontsize=9)
             bar_pix = 2.0 / pix_g
             x0, y0 = 0.08 * img.shape[1], 0.08 * img.shape[0]
             ax.plot([x0, x0 + bar_pix], [y0, y0], color="white", lw=2)
@@ -1282,41 +1328,72 @@ def main(argv=None):
                     va="bottom", fontsize=8, transform=ax.transAxes)
             ax.set_xlabel("x [px]")
             ax.set_ylabel("y [px]")
-        axl.set_title(f"VIS cutout \u2014 massive-lens candidate {arc_showcase['iau']}\n"
-                      f"OBJ {d['object_id']}, z={d['z']:.3f}, m_VIS={d['vis_mag']:.2f} "
-                      f"(RA={d['ra']:.6f}\u00b0 Dec={d['dec']:+.6f}\u00b0, asinh stretch)",
-                      fontsize=9)
-        axr.set_title(f"azimuthal-symmetry residual \u2014 the arc-search map\n"
-                      f"tangential blob: r={arc_showcase['cand']['r_arcsec']:.2f}\", "
-                      f"SNR={arc_showcase['cand']['snr']:.0f}, "
-                      f"1\u2212b/a={arc_showcase['cand']['elongation']:.2f}, "
+        axl.set_title("DR1 VIS cutout (asinh stretch)\n"
+                      f"massive-lens candidate {arc_showcase['iau']}",
+                      fontsize=11)
+        axr.set_title("Azimuthal-symmetry residual (arc-search map)\n"
+                      f"tangential blob: r = {arc_showcase['cand']['r_arcsec']:.2f}\", "
+                      f"SNR = {arc_showcase['cand']['snr']:.0f}, "
                       f"misalign {arc_showcase['cand']['tangential_misalignment_deg']:.1f}\u00b0",
-                      fontsize=9)
-        fig.suptitle("Part D3 \u2014 blind arc search: an axisymmetric galaxy model is "
-                     "subtracted and the residual is tested for elongated, "
-                     "tangentially aligned features", fontsize=10)
-        fig.tight_layout(rect=(0, 0, 1, 0.93))
+                      fontsize=11)
+        # thin dashed circle at the blob position on the residual panel only
+        # (diagnostic map, not the showcase image \u2014 standard ring-finder
+        # presentation, More et al. 2016)
+        bx = d["x"] + arc_showcase["cand"]["dx_arcsec"] / pix_g
+        by = d["y"] + arc_showcase["cand"]["dy_arcsec"] / pix_g
+        axr.add_patch(plt.Circle((bx, by), 6.0, fill=False, color=C_ACC,
+                                 ls="--", lw=1.0))
+        panel_label(axl, "a")
+        panel_label(axr, "b")
+        fig.suptitle("Blind arc search: the axisymmetric galaxy model is "
+                     "subtracted and the residual tested for tangential "
+                     "features", fontsize=13, y=0.97)
+        fig.text(0.05, 0.012,
+                 f"Deflector: OBJ {d['object_id']}, z = {d['z']:.3f}, "
+                 f"m_VIS = {d['vis_mag']:.2f}; blob 1$-$b/a = "
+                 f"{arc_showcase['cand']['elongation']:.2f}. Method: "
+                 "median-annulus azimuthal model of the deflector light, "
+                 "4$\\sigma$ connected-blob detection in a 0.6\u20133.5$''$ "
+                 "annulus, PSF-locus elongation cut, tangential-alignment test.\n"
+                 "The blob radius ~ $\\theta_E$ implies "
+                 "$\\sigma_{\\mathrm{SIS}} \\approx "
+                 f"{arc_showcase['sigma_implied']:.0f}$ km/s \u2014 an "
+                 "unconfirmed candidate (lensed image or faint companion).\n"
+                 "References: Gavazzi et al. 2014 (arXiv:1404.4409); More et "
+                 "al. 2016 (arXiv:1509.06540); Jacobs et al. 2019 "
+                 "(arXiv:1902.07071).",
+                 fontsize=8, color="#555555")
+        fig.tight_layout(rect=(0, 0, 1, 0.92))
         fig.savefig(run_dir / "06_galaxylens_vis.png", dpi=180)
         plt.close(fig)
 
     # --- Figure 07: blind-search statistics ------------------------------- #
-    fig, axs = plt.subplots(1, 3, figsize=(16.5, 5.0))
+    fig = plt.figure(figsize=(17.5, 5.8))
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.0, 1.15, 1.0], wspace=0.30,
+                          left=0.05, right=0.985, top=0.78, bottom=0.20)
+    axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
     ax = axs[0]
     seps = [p["sep_arcsec"] for p in pairs]
-    ax.hist(seps, bins=np.arange(0.2, 2.2, 0.15), color="#1f77b4")
-    ax.axvline(flagship_pair["sep_arcsec"], color="#d62728", ls="--",
+    ax.hist(seps, bins=np.arange(0.2, 2.2, 0.15), color=C_LIT,
+            edgecolor="white", linewidth=0.6)
+    ax.axvline(flagship_pair["sep_arcsec"], color=C_DATA, ls="--", lw=1.4,
                label=f"flagship pair {flagship_pair['sep_arcsec']:.2f}\"")
     ax.set_xlim(0.2, 2.1)
     ax.set_ylim(0, 1.35 * max(1, len(seps)))
     ax.set_xlabel("pair separation [arcsec]")
-    ax.set_ylabel("close pairs (0.3\"\u20132\")")
-    ax.set_title(f"D1: {len(seps)} quasar x galaxy close pairs\n"
-                 "(blind SPE x MER cross-match, EDF-N 0.3\u00b0 cone)",
-                 fontsize=10)
+    ax.set_ylabel("close pairs")
+    ax.set_title(f"D1: {len(seps)} quasar $\\times$ galaxy close pairs",
+                 fontsize=12)
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8)
+    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    ax.text(0.03, 0.72,
+            "21,353 deep-field QSO candidates ($z>1.5$)\n"
+            "$\\times$ 1,178 bright deflectors ($0.2<z<1.0$)\n"
+            "EDF-N, 0.3$^\\circ$ cone; separations 0.3\u20132.0\"",
+            transform=ax.transAxes, ha="left", va="top", fontsize=8,
+            color="0.25")
+    panel_label(ax, "a")
 
-    ax = axs[1]
     ax_c = axs[1]
     # arc candidates vs the PSF elongation locus
     if arc_results:
@@ -1324,146 +1401,180 @@ def main(argv=None):
         allc = [(c, r) for r in arc_results for c in r["arc_candidates"]]
         if allc:
             cs, rs = zip(*allc)
-            ax_c.scatter([c["r_arcsec"] for c in cs], [c["elongation"] for c in cs],
-                         c=[c["snr"] for c in cs], cmap="viridis", s=36,
-                         edgecolor="k", linewidths=0.4)
-            ax_c.axhline(float(np.mean(ecuts)), color="#d62728", ls="--",
-                         label=f"PSF-locus elongation cut ~{np.mean(ecuts):.2f}")
+            sc = ax_c.scatter([c["r_arcsec"] for c in cs],
+                              [c["elongation"] for c in cs],
+                              c=[c["snr"] for c in cs], cmap="viridis", s=42,
+                              edgecolor="k", linewidths=0.4, zorder=3)
+            ax_c.axhline(float(np.mean(ecuts)), color=C_DATA, ls="--", lw=1.3,
+                         label=f"PSF-locus elongation cut $\\approx$"
+                               f"{np.mean(ecuts):.2f}")
             if arc_showcase is not None:
                 c = arc_showcase["cand"]
                 ax_c.scatter([c["r_arcsec"]], [c["elongation"]], marker="*",
-                             s=220, color="#d62728", edgecolor="k", zorder=5,
+                             s=260, color=C_DATA, edgecolor="k", zorder=5,
                              label="flagship arc candidate")
             ax_c.set_xlabel("distance from deflector centre [arcsec]")
-            ax_c.set_ylabel("residual-blob elongation 1\u2212b/a")
+            ax_c.set_ylabel("residual-blob elongation 1$-$b/a")
             ax_c.set_ylim(0, 1.05)
             ax_c.set_xlim(0.4, 3.7)
-            ax_c.legend(fontsize=8)
-    ax_c.set_title("D3: elongation of residual blobs vs the\nPSF locus "
-                   "(color = residual SNR)", fontsize=10)
+            ax_c.legend(fontsize=8, framealpha=0.9, loc="upper left")
+    ax_c.set_title("D3: residual blobs vs the PSF locus", fontsize=12)
     ax_c.grid(alpha=0.2)
     if ax_c.collections:
         cb = fig.colorbar(ax_c.collections[0], ax=ax_c, fraction=0.046, pad=0.02)
-        cb.set_label("residual SNR", fontsize=8)
+        cb.set_label("residual SNR", fontsize=9)
+    panel_label(ax_c, "b")
 
     ax = axs[2]
     # GC x extended-source alignment separations
     if gc_alignments:
         ga_seps = [a["sep"] for a in gc_alignments]
-        ax.hist(ga_seps, bins=np.arange(0.2, 2.7, 0.2), color="#2ca02c")
+        ax.hist(ga_seps, bins=np.arange(0.2, 2.7, 0.2), color=C_ACC,
+                edgecolor="white", linewidth=0.6)
         if gc_lens is not None:
-            ax.axvline(gc_lens["sep"], color="#d62728", ls="--",
+            ax.axvline(gc_lens["sep"], color=C_DATA, ls="--", lw=1.4,
                        label=f"flagship GC alignment {gc_lens['sep']:.2f}\"")
         ax.set_xlim(0.2, 2.6)
         ax.set_ylim(0, 1.35 * max(1, len(ga_seps)))
-        ax.legend(fontsize=8)
-    ax.set_xlabel("GC \u2192 extended-source separation [arcsec]")
+        ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    ax.set_xlabel("GC $\\rightarrow$ extended-source separation [arcsec]")
     ax.set_ylabel("alignments")
-    ax.set_title(f"D2: {len(gc_alignments)} GC x background-galaxy\n"
-                 "alignments from the blind GC catalogue", fontsize=10)
+    ax.set_title("D2: GC $\\times$ background-galaxy alignments", fontsize=12)
     ax.grid(alpha=0.2)
-    fig.suptitle("Part D \u2014 blind lens search with our own methods (no "
-                 "confirmed-lens catalogue used for selection)", fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    ax.text(0.03, 0.72,
+            f"{len(gc_alignments)} alignments < 2.5\" from the\n"
+            "538 blind GC candidates (Part B),\n"
+            "extended (non-PSF-locus) companions only",
+            transform=ax.transAxes, ha="left", va="top", fontsize=8,
+            color="0.25")
+    panel_label(ax, "c")
+    fig.suptitle("Blind strong-lens search with the pipeline's own methods "
+                 "(no confirmed-lens catalogue used for selection)",
+                 fontsize=13, y=0.97)
+    fig.text(0.05, 0.015,
+             "D1 follows the close-pair lensing-config indicator of More et "
+             "al. 2016 (arXiv:1509.06540); D3 the arc-finding practice of "
+             "Gavazzi et al. 2014 (arXiv:1404.4409) and Jacobs et al. 2019\n"
+             "(arXiv:1902.07071); D2 the mas-scale star-cluster regime of He "
+             "et al. 2018 (arXiv:1707.01849). Flagship selections require the "
+             "lens and source to be visually separable in the VIS cutout.",
+             fontsize=8, color="#555555")
     fig.savefig(run_dir / "07_lens_search_statistics.png", dpi=180)
     plt.close(fig)
 
     # --- Figure 08: lensing regime ---------------------------------------- #
-    fig, ax = plt.subplots(figsize=(9.5, 7.0))
-    ax.plot(masses, th_fornax, "-", color="#1f77b4",
-            label="point mass at Fornax distance (D$_l$=19.7 Mpc, z$_s$=1)")
-    ax.plot(masses, th_6505, "-", color="#d62728",
-            label=(f"point mass at z={z_d_ngc6505} (NGC 6505), z$_s$=0.406"))
-    ax.plot(masses, th_ecl, "-", color="#9467bd",
-            label=(f"point mass at z={ECLIPSE['z_deflector']} (DR1 deflectors)"))
+    fig, ax = plt.subplots(figsize=(11.5, 8.0))
+    ax.plot(masses, th_fornax, "-", color=C_LIT, lw=1.6,
+            label="point mass at Fornax (D$_l$=19.7 Mpc, $z_s$=1)")
+    ax.plot(masses, th_6505, "-", color=C_DATA, lw=1.6,
+            label=(f"point mass at $z={z_d_ngc6505}$ (NGC 6505), $z_s$=0.406"))
+    ax.plot(masses, th_ecl, "-", color="#9467bd", lw=1.6,
+            label=(f"point mass at $z={ECLIPSE['z_deflector']}$ (DR1 deflectors)"))
     sig = 303.0
     th_sis_6505 = theta_e_sis_arcsec(sig, z_d_ngc6505, z_s_6505)
     ax.plot(masses, [th_sis_6505] * len(masses),
-            "--", color="#d62728", lw=1.2,
+            "--", color=C_DATA, lw=1.2,
             label=rf"SIS, $\sigma$={sig:.0f} km/s (NGC 6505)")
     sig2 = 250.0
     th_sis_ecl = theta_e_sis_arcsec(sig2, z_d_eclipse, z_s_eclipse)
     ax.plot(masses, [th_sis_ecl] * len(masses),
             "--", color="#9467bd", lw=1.2,
             label=rf"SIS, $\sigma$={sig2:.0f} km/s (typical DR1 deflector)")
-    # resolution bands
+    # resolution bands: dotted lines, consistently labelled at the right edge
     for res_name, res_val, col in (("VIS PSF 0.18\u2033", VIS_PSF_FWHM, "#333333"),
                                    ("HST ~0.08\u2033", 0.08, "#777777"),
                                    ("VLBI ~1 mas (He+18)", HE2018_MAS, "#000000")):
         ax.axhline(res_val, color=col, ls=":", lw=1.4)
-        ax.text(1.05e5, res_val * 1.25, res_name, fontsize=8, color=col)
-    # anchors
+        ax.text(2.6e13, res_val * 1.35, res_name, fontsize=8, color=col,
+                ha="right", va="bottom")
+    # literature anchors
     th_gc_max = theta_e_point_mass_z(1e7, z_l_fornax, z_s_fornax)
-    ax.plot([1e7], [th_gc_max], "o", color="#1f77b4", ms=7)
-    ax.annotate(f"max-mass GC (10$^7$ M$_\\odot$)\n@ Fornax \u2192 {th_gc_max:.3f}\u2033",
-                xy=(1e7, th_gc_max), xytext=(2e7, 0.05), fontsize=8,
-                arrowprops=dict(arrowstyle="->", lw=0.8))
-    ax.plot([2.1e11], [NGC6505["theta_e"]], "*", color="#d62728", ms=15)
-    ax.annotate("NGC 6505 (O'Riordan+25):\n$\\theta_E$=2.5\u2033, M(<2.1 kpc)$\\sim$2e11",
-                xy=(2.1e11, NGC6505["theta_e"]), xytext=(2e10, 3.6), fontsize=8,
-                arrowprops=dict(arrowstyle="->", lw=0.8))
+    ax.plot([1e7], [th_gc_max], "o", color=C_LIT, ms=7)
+    ax.plot([2.1e11], [NGC6505["theta_e"]], "*", color=C_DATA, ms=16)
+    ax.annotate("NGC 6505 (O'Riordan+25): $\\theta_E$=2.5\u2033",
+                xy=(2.1e11, NGC6505["theta_e"]), xytext=(4e8, 8.0), fontsize=9,
+                arrowprops=dict(arrowstyle="->", lw=0.9))
     ax.errorbar([3e11], [ECLIPSE["theta_e_median"]],
                 yerr=[[ECLIPSE["theta_e_lo"]], [ECLIPSE["theta_e_hi"]]],
                 fmt="s", color="#9467bd", ms=8, capsize=4)
-    ax.annotate(f"DR1 ECLIPSE median (Lines+26):\n$\\theta_E$={ECLIPSE['theta_e_median']}\u2033, "
-                f"z={ECLIPSE['z_deflector']}",
-                xy=(3e11, ECLIPSE["theta_e_median"]), xytext=(2e9, 1.6), fontsize=8,
-                arrowprops=dict(arrowstyle="->", lw=0.8))
-    # our own blind-search showcases (Part D)
+    ax.annotate(f"DR1 ECLIPSE median (Lines+26): $\\theta_E$="
+                f"{ECLIPSE['theta_e_median']}\u2033",
+                xy=(3e11, ECLIPSE["theta_e_median"]), xytext=(5e8, 0.30),
+                fontsize=9, arrowprops=dict(arrowstyle="->", lw=0.9))
+    # our own blind-search showcases (Part D), kept visually distinct
     z_eff = 1.48
     th_qso_halo = theta_e_point_mass_z(3.0e12, z_eff, 2.5)
-    ax.plot([3e12], [th_qso_halo], "D", color="#2ca02ca0", ms=8)
-    ax.annotate("example-5 quasar halo\n(3e12 h$^{-1}$ M$_\\odot$ @ z=1.48)",
-                xy=(3e12, th_qso_halo), xytext=(1e11, 0.02), fontsize=8,
-                arrowprops=dict(arrowstyle="->", lw=0.8))
+    ax.plot([3e12], [th_qso_halo], "D", color=C_ACC, ms=9, mec="k", mew=0.7,
+            zorder=5)
+    ax.annotate("example-5 quasar halo\n(3e12 $h^{-1}$ M$_\\odot$ @ $z$=1.48)",
+                xy=(3e12, th_qso_halo), xytext=(2e11, 5.5), fontsize=9,
+                arrowprops=dict(arrowstyle="->", lw=0.9))
     if gc_lens is not None:
-        ax.plot([gc_lens["mass"]], [gc_lens["theta_e"]], "o", color="#1f77b4",
-                ms=9, mec="k", mew=0.8, zorder=5)
-        ax.annotate(f"our GC-lens candidate (Part D2):\n{gc_lens['mass']:.1e} M$_\\odot$ "
-                    f"\u2192 {gc_lens['theta_e']:.3f}\u2033",
+        ax.plot([gc_lens["mass"]], [gc_lens["theta_e"]], "o", color=C_LIT,
+                ms=10, mec="k", mew=0.9, zorder=5)
+        ax.annotate("star-cluster regime (mas-scale):\n"
+                    f"our GC-lens candidate ({gc_lens['mass']:.0e} M$_\\odot$ "
+                    f"$\\rightarrow$ {gc_lens['theta_e']:.3f}\u2033), max-mass GC "
+                    f"($10^7$ $\\rightarrow$ {th_gc_max:.3f}\u2033)",
                     xy=(gc_lens["mass"], gc_lens["theta_e"]),
-                    xytext=(2e5, 0.3), fontsize=8,
-                    arrowprops=dict(arrowstyle="->", lw=0.8))
+                    xytext=(1.2e8, 0.0045), fontsize=9,
+                    arrowprops=dict(arrowstyle="->", lw=0.9))
     if arc_showcase is not None:
-        ax.plot([3e11], [arc_showcase["cand"]["r_arcsec"]], "^", color="#ff7f0e",
-                ms=10, mec="k", mew=0.8, zorder=5)
-        ax.annotate(f"our arc candidate (Part D3):\nblob r={arc_showcase['cand']['r_arcsec']}\" "
-                    f"~ $\\theta_E$ ($\\sigma$~{arc_showcase['sigma_implied']:.0f} km/s)",
-                    xy=(3e11, arc_showcase["cand"]["r_arcsec"]), xytext=(2e8, 2.2),
-                    fontsize=8, arrowprops=dict(arrowstyle="->", lw=0.8))
+        ax.plot([1e11], [arc_showcase["cand"]["r_arcsec"]], "^", color=C_ALT,
+                ms=11, mec="k", mew=0.9, zorder=5)
+        ax.annotate(f"our arc candidate: blob r={arc_showcase['cand']['r_arcsec']}\"\n"
+                    f"~ $\\theta_E$ ($\\sigma \\sim {arc_showcase['sigma_implied']:.0f}$ km/s)",
+                    xy=(1e11, arc_showcase["cand"]["r_arcsec"]), xytext=(1.5e11, 0.035),
+                    fontsize=9, arrowprops=dict(arrowstyle="->", lw=0.9))
     ax.set_xscale("log"); ax.set_yscale("log")
     ax.set_xlim(1e5, 3e13)
     ax.set_ylim(1e-4, 20.0)
     ax.set_xlabel("lens mass [M$_\\odot$]")
     ax.set_ylabel(r"$\theta_E$ [arcsec]")
-    ax.set_title("Part C \u2014 Einstein radius vs lens mass: star clusters lens in the "
-                 "milli-arcsecond regime\n(point-mass curves; He et al. 2018: GC "
-                 "perturbers rival CDM subhaloes near galaxy rings)", fontsize=10)
-    ax.legend(fontsize=8, loc="lower right")
+    ax.set_title("Einstein radius vs lens mass \u2014 star clusters lens at mas "
+                 "scale, galaxies at arcseconds", fontsize=13)
+    ax.legend(fontsize=9, framealpha=0.9, loc="lower right")
     ax.grid(alpha=0.25, which="both", lw=0.4)
-    fig.tight_layout()
+    fig.text(0.06, 0.012,
+             "Point-mass $\\theta_E = \\sqrt{(4GM/c^2)\\,D_{ls}/(D_l D_s)}$ with "
+             "proper comoving distances (angular-diameter distances are never "
+             "subtracted directly).\nMarkers with black edges are this "
+             "example's blind-search candidates (Part D, unconfirmed). He et "
+             "al. 2018 (arXiv:1707.01849): GC-scale perturbers rival CDM\n"
+             "subhaloes near galaxy rings. Also: O'Riordan+25 "
+             "(arXiv:2502.06505), Lines+26 (arXiv:2611.15883).",
+             fontsize=8, color="#555555")
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(run_dir / "08_lensing_regime.png", dpi=180)
     plt.close(fig)
 
     # --- Figure 09: literature comparison (SLDE x spectroscopy) ----------- #
-    fig, axs = plt.subplots(1, 3, figsize=(16.5, 4.6))
+    fig = plt.figure(figsize=(17.5, 5.4))
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.0, 1.05, 1.0], wspace=0.34,
+                          left=0.05, right=0.985, top=0.76, bottom=0.22)
+    axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
     ax = axs[0]
     bins = np.arange(0.0, 8.0, 0.25)
-    ax.hist(np.clip(z_qso, 0, 7.99), bins=bins, color="#1f77b4")
-    ax.axvline(np.median(z_qso), color="#d62728", ls="--",
-               label=f"median z = {np.median(z_qso):.2f}")
+    h_qso, _ = np.histogram(np.clip(z_qso, 0, 7.99), bins=bins)
+    ax.hist(np.clip(z_qso, 0, 7.99), bins=bins, color=C_LIT,
+            edgecolor="white", linewidth=0.5)
+    ax.axvline(np.median(z_qso), color=C_DATA, ls="--", lw=1.4,
+               label=f"median $z$ = {np.median(z_qso):.2f}")
     ax.set_xlim(0, 8)
-    ax.set_ylim(0, 1.25 * max(1, len(qso_rows) * 0.35))
+    ax.set_ylim(0, 1.30 * h_qso.max())
     ax.set_xlabel("primary SPE redshift of the quasar-classified spectrum")
     ax.set_ylabel("grade A/B lens candidates")
     ax.set_title(f"{len(qso_rows)} of {len(lenses)} A/B lenses have a\n"
-                 "quasar-classified NISP spectrum", fontsize=10)
+                 "quasar-classified NISP spectrum", fontsize=11)
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8)
-    ax.text(0.97, 0.6, f"z>5 tail: {int((z_qso > 5).sum())} objects\n"
-                       f"(spike at z~3.4 is the SPE MgII\nsolution degeneracy seen "
-                       f"in example 2)", transform=ax.transAxes, ha="right",
-            fontsize=7.5, color="0.25")
+    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    ax.text(0.03, 0.60,
+            f"$z>5$ tail: {int((z_qso > 5).sum())} objects\n"
+            "(the $z\\sim$3.4 spike is the SPE\n"
+            "MgII solution degeneracy, ex. 2)",
+            transform=ax.transAxes, ha="left", va="top", fontsize=8,
+            color="0.25")
+    panel_label(ax, "a")
 
     ax = axs[1]
     id_by_object = {r["object_id"]: r["id_str"] for r in lenses}
@@ -1478,38 +1589,47 @@ def main(argv=None):
     th_vals = np.array(th_vals); th_z = np.array(th_z)
     th_errs = np.array(th_errs).T
     ax.errorbar(th_z, th_vals, yerr=th_errs, fmt=".", ms=4, elinewidth=0.5,
-                color="#1f77b4", alpha=0.7)
+                color=C_LIT, alpha=0.7)
     ax.axhline(ECLIPSE["theta_e_median"], color="#9467bd", ls="--",
                label=f"DR1 ECLIPSE median {ECLIPSE['theta_e_median']}\u2033 (Lines+26)")
-    ax.plot([z_d_ngc6505], [NGC6505["theta_e"]], "*", color="#d62728", ms=14,
+    ax.plot([z_d_ngc6505], [NGC6505["theta_e"]], "*", color=C_DATA, ms=15,
             label="NGC 6505 (O'Riordan+25)")
-    ax.set_xlabel("z of the quasar-classified spectrum")
-    ax.set_ylabel(r"modelled $\theta_E$ [\u2033]")
+    ax.set_xlabel("$z$ of the quasar-classified spectrum")
+    ax.set_ylabel(r"modelled $\theta_E$ [$''$]")
     ax.set_title(f"modelled Einstein radii for the {len(th_vals)}\n"
-                 "spectroscopically-cross-matched lenses", fontsize=10)
+                 "spectroscopically-cross-matched lenses", fontsize=11)
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8)
+    ax.legend(fontsize=8, framealpha=0.9, loc="upper left")
     ax.margins(y=0.35)
     ax.set_yscale("log")
+    panel_label(ax, "b")
 
     ax = axs[2]
-    ax.hist(z_defl, bins=np.arange(0.0, 1.0, 0.05), color="#2ca02c")
+    h_defl, _ = np.histogram(z_defl, bins=np.arange(0.0, 1.0, 0.05))
+    ax.hist(z_defl, bins=np.arange(0.0, 1.0, 0.05), color=C_ACC,
+            edgecolor="white", linewidth=0.5)
     ax.axvline(ECLIPSE["z_deflector"], color="#9467bd", ls="--",
-               label=f"ECLIPSE deflector median z={ECLIPSE['z_deflector']} "
+               label=f"ECLIPSE deflector median $z$={ECLIPSE['z_deflector']} "
                      f"(photo-z; Lines+26)")
     ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1.25 * max(1, len(z_defl) * 0.35))
-    ax.set_xlabel("galaxy z_spec < 1 at the deflector position")
+    ax.set_ylim(0, 1.30 * max(1, h_defl.max()))
+    ax.set_xlabel("galaxy $z_\\mathrm{spec}$ at the deflector position ($<1$)")
     ax.set_ylabel("grade A/B lens candidates")
-    ax.set_title(f"{len(z_defl)} A/B lenses have a galaxy\nspectrum with z_spec < 1",
-                 fontsize=10)
+    ax.set_title(f"{len(z_defl)} A/B lenses have a galaxy\nspectrum with "
+                 "$z_\\mathrm{spec} < 1$", fontsize=11)
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8)
-    fig.suptitle("Part A \u2014 literature comparison: the SLDE \"galaxy, perhaps with "
-                 "a quasar\" sample x Euclid spectroscopy\n(context only \u2014 the "
-                 "showcases in Part D are found by this example's own methods)",
-                 fontsize=11)
-    fig.tight_layout(rect=(0, 0, 1, 0.90))
+    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    panel_label(ax, "c")
+    fig.suptitle("Literature benchmark: the SLDE lens sample $\\times$ Euclid "
+                 "spectroscopy (context for the Part D blind search)",
+                 fontsize=13, y=0.97)
+    fig.text(0.05, 0.015,
+             "The showcases in Part D are found by this example's own methods, "
+             "not from this catalogue. SLDE: Walmsley et al. 2025 "
+             "(arXiv:2503.15324; Zenodo 15025832); predicted lensed-AGN counts: "
+             "Lines et al. 2026 (arXiv:2611.15883); first Euclid lens: O'Riordan "
+             "et al. 2025 (arXiv:2502.06505).",
+             fontsize=8, color="#555555")
     fig.savefig(run_dir / "09_lens_sample_statistics.png", dpi=180)
     plt.close(fig)
 
