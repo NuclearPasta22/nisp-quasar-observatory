@@ -1132,7 +1132,7 @@ def main(argv=None):
             "will be skipped (check the archive/TAP)")
     else:
         fp_pair = get_vis_cutout("pairlens", flagship_pair["gal_ra"],
-                                 flagship_pair["gal_dec"], 75.0)
+                                 flagship_pair["gal_dec"], 150.0, min_radius=75.0)
         if fp_pair is not None:
             qc_showcase_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
                                "pairlens (fig 04)")
@@ -1444,11 +1444,11 @@ def main(argv=None):
     C_DATA, C_LIT, C_GREY, C_MODEL = "#c62828", "#1565c0", "#9e9e9e", "#212121"
     C_ACC, C_ALT = "#2ca02c", "#ff7f0e"
 
-    def panel_label(ax, letter):
-        """(a)/(b)/(c) panel tag, top-left, outside the data space."""
+    def panel_label(ax, letter, color="#212121"):
+        """(a)/(b)/(c) panel tag, top-left; use white on dark sky panels."""
         ax.text(0.012, 0.985, f"({letter})", transform=ax.transAxes,
                 fontsize=13, fontweight="bold", va="top", ha="left",
-                color="#212121")
+                color=color)
 
     def footnote(fig, text, x=0.055, y=0.012):
         """Small grey caption line at the figure foot (repo convention)."""
@@ -1723,13 +1723,75 @@ def main(argv=None):
     # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
     if fp_pair is not None:
         try:
-            wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
-                                   run_dir / "04_quasarlens_vis.png",
-                                   f"quasar-lens candidate {pair_iau}: "
-                                   f"z={flagship_pair['gal_z']:.3f} deflector at centre; "
-                                   f"z={flagship_pair['qso_z']:.3f} quasar "
-                                   f"({flagship_pair['sep_arcsec']:.2f}\" NNE, VIS dropout)",
-                                   mark_target=False, stretch="mtf", style="showcase")
+            # journal presentation of a lens candidate (two panels): the wide
+            # context field with the deflector centred, and a zoom on the pair
+            # itself.  The z ~ 6 quasar is a VIS dropout, so its position is
+            # marked with a thin dashed circle in otherwise empty sky --
+            # nothing is drawn over the deflector or any detected feature.
+            from astropy.wcs import WCS as _WCSp
+            from astropy.coordinates import SkyCoord as _SCp
+            data_p, hdr_p = read_cutout(fp_pair)
+            _w = _WCSp(hdr_p)
+            _pxg, _pyg = _w.world_to_pixel(_SCp(flagship_pair["gal_ra"],
+                                                flagship_pair["gal_dec"], unit="deg"))
+            _pxq, _pyq = _w.world_to_pixel(_SCp(flagship_pair["qso_ra"],
+                                                flagship_pair["qso_dec"], unit="deg"))
+            _pxg, _pyg = (float(np.asarray(_pxg).reshape(-1)[0]),
+                          float(np.asarray(_pyg).reshape(-1)[0]))
+            _pxq, _pyq = (float(np.asarray(_pxq).reshape(-1)[0]),
+                          float(np.asarray(_pyq).reshape(-1)[0]))
+            try:
+                from astropy.wcs.utils import proj_plane_pixel_scales as _pps
+                pix_p = float(np.mean(np.abs(_pps(_w)))) * 3600.0
+            except Exception:
+                pix_p = abs(float(hdr_p.get("CD1_1", 0.1))) * 3600.0 or 0.1
+            shown_p = wb.mtf_display_scale(data_p)
+            ny_p, nx_p = data_p.shape
+            # zoom: ~12" square centred on the pair midpoint, clamped inside
+            half_z = max(20, int(round(6.0 / pix_p)))
+            zx0 = min(max(int(round(0.5 * (_pxg + _pxq))) - half_z, 0), nx_p - 2 * half_z - 1)
+            zy0 = min(max(int(round(0.5 * (_pyg + _pyq))) - half_z, 0), ny_p - 2 * half_z - 1)
+            zoom_p = shown_p[zy0:zy0 + 2 * half_z + 1, zx0:zx0 + 2 * half_z + 1]
+
+            fig = plt.figure(figsize=(13.4, 7.0))
+            gs4 = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], wspace=0.12,
+                                   left=0.045, right=0.985, top=0.86, bottom=0.22)
+            axw = fig.add_subplot(gs4[0, 0])
+            axz = fig.add_subplot(gs4[0, 1])
+            axw.imshow(shown_p, origin="lower", cmap="gray", aspect="equal")
+            axz.imshow(zoom_p, origin="lower", cmap="gray", aspect="equal")
+            for ax_ in (axw, axz):
+                ax_.set_xticks([]); ax_.set_yticks([])
+                for sp in ax_.spines.values():
+                    sp.set_color("#bbbbbb"); sp.set_linewidth(0.8)
+            # quasar position marker: thin dashed circle on empty sky (zoom only)
+            axz.add_patch(plt.Circle((_pxq - zx0, _pyq - zy0), 8, fill=False,
+                                     color=C_ACC, ls="--", lw=1.1))
+
+            def _bar4(ax_, shape_, arcsec, pix):
+                bp = arcsec / pix
+                xb, yb = 0.08 * shape_[1], 0.08 * shape_[0]
+                ax_.plot([xb, xb + bp], [yb, yb], color="white", lw=2.2)
+                ax_.text(xb + bp / 2, yb + 0.018 * shape_[0], f"{arcsec:g}\u2033",
+                         color="white", ha="center", va="bottom", fontsize=10)
+            _bar4(axw, data_p.shape, 10.0, pix_p)
+            _bar4(axz, zoom_p.shape, 1.0, pix_p)
+            wb._add_ne_compass(axw, _w, data_p.shape)
+            axw.set_title(f"DR1 VIS \u2014 {nx_p * pix_p:.0f}\u2033 field, deflector centred",
+                          fontsize=12)
+            axz.set_title(f"{2 * half_z * pix_p:.0f}\u2033 zoom on the pair", fontsize=12)
+            panel_label(axw, "a", color="white")
+            panel_label(axz, "b", color="white")
+            fig.suptitle(f"Quasar-lens candidate {pair_iau}", fontsize=13, y=0.95)
+            fig.text(0.045, 0.155,
+                     f"Deflector: OBJ {flagship_pair['gal_object_id']}, z = {flagship_pair['gal_z']:.3f}, "
+                     f"m_VIS = {flagship_pair['gal_vis_mag']:.2f}; z = {flagship_pair['qso_z']:.3f} "
+                     f"quasar candidate {flagship_pair['sep_arcsec']:.2f}\u2033 away (dashed circle, VIS dropout).\n"
+                     f"{pix_p:.2f}\u2033/px \u00b7 MTF stretch (arXiv:2503.15324) \u00b7 "
+                     f"RA={flagship_pair['gal_ra']:.5f}\u00b0 Dec={flagship_pair['gal_dec']:+.5f}\u00b0",
+                     fontsize=8, color="#555555", va="top")
+            fig.savefig(run_dir / "04_quasarlens_vis.png", dpi=180)
+            plt.close(fig)
         except Exception as exc:
             log(f"  WARNING: figure 04 rendering failed ({exc})")
     else:
@@ -1877,8 +1939,8 @@ def main(argv=None):
         by = d["y"] + arc_showcase["cand"]["dy_arcsec"] / pix_g
         axr.add_patch(plt.Circle((bx, by), 6.0, fill=False, color=C_ACC,
                                  ls="--", lw=1.0))
-        panel_label(axl, "a")
-        panel_label(axr, "b")
+        panel_label(axl, "a", color="white")
+        panel_label(axr, "b", color="white")
         fig.suptitle("Massive-galaxy lens candidate: VIS field and arc-search residual",
                      fontsize=13, y=0.97)
         fig.text(0.05, 0.012,
