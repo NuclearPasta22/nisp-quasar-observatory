@@ -73,11 +73,13 @@ E. M_GC - M_halo consistency check (Harris et al. 2017, ApJ 834, 43,
 
 All figures follow the repository conventions (see make_plots in
 nisp_quasar_workbench.py): numbered filenames, images rendered with
-wb.render_image_cutout (asinh stretch, "arcsinh(flux)" colorbar, 2" scale
-bar, RA/Dec title, NO target marker over the object), spectra with
-fill_between error bands on a micron axis in 1e-16 cgs, dpi=180, explicit
-axis margins so every data point and error bar is visible, and honest limits
-stated in the caption/README.
+wb.render_image_cutout using the Euclid Q1 Strong Lensing Discovery
+Engine display convention (MTF scaling: 99.85th-percentile clip,
+stretch factor solved for a mean scaled value of 0.2; Walmsley et al.
+2025, arXiv:2503.15324), 2" scale bar, RA/Dec title, NO target marker
+over the object, spectra with fill_between error bands on a micron axis
+in 1e-16 cgs, dpi=180, explicit axis margins so every data point and
+error bar is visible, and honest limits stated in the caption/README.
 
 Usage:
     python examples/06_extragalactic_clusters/make_extragalactic_demo.py
@@ -744,7 +746,10 @@ def main(argv=None):
                for r in csv.DictReader(open(HERE / "slde_ab_theta_e.csv"))}
     xmatch = list(csv.DictReader(open(HERE / "lens_spectra_xmatch.csv")))
     qso_rows = [r for r in xmatch if r["catalog"].startswith("qso")]
-    gal_rows = [r for r in xmatch if r["catalog"].startswith("galaxy")]
+    # NB: kept under its own name -- `gal_rows` is later reassigned to the
+    # D1 deflector-search rows (different columns) in Part D.
+    xmatch_gal_rows = [r for r in xmatch if r["catalog"].startswith("galaxy")]
+    gal_rows = list(xmatch_gal_rows)
     z_qso = np.array([float(r["spe_z"]) for r in qso_rows if r["spe_z"]])
     z_defl = np.array([float(r["spe_z"]) for r in gal_rows
                        if r["spe_z"] and float(r["spe_z"]) < 1.0])
@@ -1129,7 +1134,7 @@ def main(argv=None):
                            run_dir / "01_ngc1399_vis_field.png",
                            "NGC 1399 (Fornax cD) \u2014 the point sources around "
                            "it are its globular-cluster system",
-                           mark_target=False)
+                           mark_target=False, stretch="mtf")
 
     # --- Figure 02: GC population (house style, cf. examples/04) --------- #
     fig = plt.figure(figsize=(17.5, 6.2))
@@ -1236,7 +1241,7 @@ def main(argv=None):
                                f"m_VIS={gc_lens['gc_mag']:.2f} GC (M_V={gc_lens['mv']:+.2f}, "
                                f"~{gc_lens['mass']:.1e} M\u2609) + extended m={gc_lens['ext_mag']:.2f} "
                                f"source {gc_lens['sep']:.2f}\" away",
-                               mark_target=False)
+                               mark_target=False, stretch="mtf")
 
     # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
     wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
@@ -1246,7 +1251,7 @@ def main(argv=None):
                            f"m={flagship_pair['gal_vis_mag']:.2f}) + quasar candidate "
                            f"OBJ {flagship_pair['qso_object_id']} (z={flagship_pair['qso_z']:.3f}) "
                            f"at {flagship_pair['sep_arcsec']:.2f}\"",
-                           mark_target=False)
+                           mark_target=False, stretch="mtf")
 
     # --- Figure 05: NISP spectra of the pair ------------------------------ #
     fig, axs = plt.subplots(2, 1, figsize=(12, 8))
@@ -1312,13 +1317,20 @@ def main(argv=None):
         fin_g = np.isfinite(data_g)
         dres_g = np.load(run_dir / "_cache" / "arcshow_residual.npy")
         pix_g = abs(hdr_g["CD1_1"]) * 3600.0
-        fig, (axl, axr) = plt.subplots(1, 2, figsize=(15.5, 7.0))
-        for ax, img, hi_pct in ((axl, data_g, 99.5), (axr, dres_g, 99.8)):
-            v0, v1 = np.nanpercentile(img[np.isfinite(img)], [1.0, hi_pct])
-            im = ax.imshow(np.arcsinh(np.clip((img - v0) / (v1 - v0), 0.0, None)),
-                           origin="lower", cmap="gray", aspect="equal")
-            cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-            cb.set_label("arcsinh(flux)", fontsize=9)
+        fig, (axl, axr) = plt.subplots(1, 2, figsize=(15.5, 7.6))
+        # left: SLDE MTF display scaling (arXiv:2503.15324) so the faint
+        # tangential feature survives next to the massive deflector core;
+        # right: percentile-asinh diagnostic map of the residual (signed).
+        shown_l = wb.mtf_display_scale(data_g)
+        im_l = axl.imshow(shown_l, origin="lower", cmap="gray", aspect="equal")
+        cb = fig.colorbar(im_l, ax=axl, fraction=0.046, pad=0.04)
+        cb.set_label("MTF-scaled flux (mean 0.2, 99.85% clip)", fontsize=9)
+        v0, v1 = np.nanpercentile(dres_g[np.isfinite(dres_g)], [1.0, 99.8])
+        im_r = axr.imshow(np.arcsinh(np.clip((dres_g - v0) / (v1 - v0), 0.0, None)),
+                          origin="lower", cmap="gray", aspect="equal")
+        cb = fig.colorbar(im_r, ax=axr, fraction=0.046, pad=0.04)
+        cb.set_label("arcsinh(residual)", fontsize=9)
+        for ax, img in ((axl, data_g), (axr, dres_g)):
             bar_pix = 2.0 / pix_g
             x0, y0 = 0.08 * img.shape[1], 0.08 * img.shape[0]
             ax.plot([x0, x0 + bar_pix], [y0, y0], color="white", lw=2)
@@ -1328,7 +1340,7 @@ def main(argv=None):
                     va="bottom", fontsize=8, transform=ax.transAxes)
             ax.set_xlabel("x [px]")
             ax.set_ylabel("y [px]")
-        axl.set_title("DR1 VIS cutout (asinh stretch)\n"
+        axl.set_title("DR1 VIS cutout (SLDE MTF stretch)\n"
                       f"massive-lens candidate {arc_showcase['iau']}",
                       fontsize=11)
         axr.set_title("Azimuthal-symmetry residual (arc-search map)\n"
@@ -1361,9 +1373,11 @@ def main(argv=None):
                  "unconfirmed candidate (lensed image or faint companion).\n"
                  "References: Gavazzi et al. 2014 (arXiv:1404.4409); More et "
                  "al. 2016 (arXiv:1509.06540); Jacobs et al. 2019 "
-                 "(arXiv:1902.07071).",
+                 "(arXiv:1902.07071); VIS display: SLDE MTF scaling, 99.85% "
+                 "clip + mean-scaled-value 0.2 (Walmsley et al. 2025, "
+                 "arXiv:2503.15324).",
                  fontsize=8, color="#555555")
-        fig.tight_layout(rect=(0, 0, 1, 0.92))
+        fig.tight_layout(rect=(0, 0.085, 1, 0.90))
         fig.savefig(run_dir / "06_galaxylens_vis.png", dpi=180)
         plt.close(fig)
 
@@ -1373,19 +1387,24 @@ def main(argv=None):
                           left=0.05, right=0.985, top=0.78, bottom=0.20)
     axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
     ax = axs[0]
-    seps = [p["sep_arcsec"] for p in pairs]
-    ax.hist(seps, bins=np.arange(0.2, 2.2, 0.15), color=C_LIT,
-            edgecolor="white", linewidth=0.6)
-    ax.axvline(flagship_pair["sep_arcsec"], color=C_DATA, ls="--", lw=1.4,
-               label=f"flagship pair {flagship_pair['sep_arcsec']:.2f}\"")
+    seps = np.array([p["sep_arcsec"] for p in pairs])
+    gmags = np.array([p["gal_vis_mag"] for p in pairs])
+    qzs = np.array([p["qso_z"] for p in pairs])
+    sc = ax.scatter(seps, gmags, c=qzs, cmap="viridis", s=42,
+                    edgecolor="k", linewidths=0.4, zorder=3)
+    ax.plot([flagship_pair["sep_arcsec"]], [flagship_pair["gal_vis_mag"]],
+            marker="*", ms=17, color=C_DATA, mec="k", mew=0.8, zorder=5,
+            ls="none", label=f"flagship pair {flagship_pair['sep_arcsec']:.2f}\"")
     ax.set_xlim(0.2, 2.1)
-    ax.set_ylim(0, 1.35 * max(1, len(seps)))
+    ax.set_ylim(np.max(gmags) + 0.4, np.min(gmags) - 0.4)  # inverted: bright up
     ax.set_xlabel("pair separation [arcsec]")
-    ax.set_ylabel("close pairs")
+    ax.set_ylabel("deflector $m_\\mathrm{VIS}$ [mag]")
     ax.set_title(f"D1: {len(seps)} quasar $\\times$ galaxy close pairs",
                  fontsize=12)
     ax.grid(alpha=0.2)
     ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
+    cb.set_label("quasar SPE $z$", fontsize=9)
     ax.text(0.03, 0.72,
             "21,353 deep-field QSO candidates ($z>1.5$)\n"
             "$\\times$ 1,178 bright deflectors ($0.2<z<1.0$)\n"
@@ -1426,19 +1445,24 @@ def main(argv=None):
     panel_label(ax_c, "b")
 
     ax = axs[2]
-    # GC x extended-source alignment separations
+    # GC x extended-source alignments: separation vs GC brightness
     if gc_alignments:
-        ga_seps = [a["sep"] for a in gc_alignments]
-        ax.hist(ga_seps, bins=np.arange(0.2, 2.7, 0.2), color=C_ACC,
-                edgecolor="white", linewidth=0.6)
+        ga_seps = np.array([a["sep"] for a in gc_alignments])
+        ga_gmag = np.array([a["gc_mag"] for a in gc_alignments])
+        ga_emag = np.array([a["ext_mag"] for a in gc_alignments])
+        sc = ax.scatter(ga_seps, ga_gmag, c=ga_emag, cmap="viridis", s=42,
+                        edgecolor="k", linewidths=0.4, zorder=3)
         if gc_lens is not None:
-            ax.axvline(gc_lens["sep"], color=C_DATA, ls="--", lw=1.4,
-                       label=f"flagship GC alignment {gc_lens['sep']:.2f}\"")
+            ax.plot([gc_lens["sep"]], [gc_lens["gc_mag"]], marker="*", ms=17,
+                    color=C_DATA, mec="k", mew=0.8, zorder=5, ls="none",
+                    label=f"flagship GC alignment {gc_lens['sep']:.2f}\"")
         ax.set_xlim(0.2, 2.6)
-        ax.set_ylim(0, 1.35 * max(1, len(ga_seps)))
+        ax.set_ylim(np.max(ga_gmag) + 0.4, np.min(ga_gmag) - 0.4)  # bright up
         ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+        cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
+        cb.set_label("extended source $m_\\mathrm{VIS}$", fontsize=9)
     ax.set_xlabel("GC $\\rightarrow$ extended-source separation [arcsec]")
-    ax.set_ylabel("alignments")
+    ax.set_ylabel("GC $m_\\mathrm{VIS}$ [mag]")
     ax.set_title("D2: GC $\\times$ background-galaxy alignments", fontsize=12)
     ax.grid(alpha=0.2)
     ax.text(0.03, 0.72,
@@ -1554,21 +1578,26 @@ def main(argv=None):
                           left=0.05, right=0.985, top=0.76, bottom=0.22)
     axs = [fig.add_subplot(gs[0, i]) for i in range(3)]
     ax = axs[0]
-    bins = np.arange(0.0, 8.0, 0.25)
-    h_qso, _ = np.histogram(np.clip(z_qso, 0, 7.99), bins=bins)
-    ax.hist(np.clip(z_qso, 0, 7.99), bins=bins, color=C_LIT,
-            edgecolor="white", linewidth=0.5)
+    qz, qsnr = [], []
+    for r in qso_rows:
+        if r["spe_z"]:
+            qz.append(float(r["spe_z"]))
+            qsnr.append(float(r["spe_cont_snr"] or 0))
+    qz = np.array(qz); qsnr = np.array(qsnr)
+    ax.scatter(qz, qsnr, s=30, color=C_LIT, edgecolor="k", linewidths=0.3,
+               zorder=3)
     ax.axvline(np.median(z_qso), color=C_DATA, ls="--", lw=1.4,
                label=f"median $z$ = {np.median(z_qso):.2f}")
     ax.set_xlim(0, 8)
-    ax.set_ylim(0, 1.30 * h_qso.max())
+    ax.set_yscale("log")
+    ax.set_ylim(max(1.0, np.min(qsnr[qsnr > 0]) / 1.5), np.max(qsnr) * 2.5)
     ax.set_xlabel("primary SPE redshift of the quasar-classified spectrum")
-    ax.set_ylabel("grade A/B lens candidates")
+    ax.set_ylabel("continuum S/N of the NISP spectrum")
     ax.set_title(f"{len(qso_rows)} of {len(lenses)} A/B lenses have a\n"
                  "quasar-classified NISP spectrum", fontsize=11)
     ax.grid(alpha=0.2)
     ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
-    ax.text(0.03, 0.60,
+    ax.text(0.03, 0.42,
             f"$z>5$ tail: {int((z_qso > 5).sum())} objects\n"
             "(the $z\\sim$3.4 spike is the SPE\n"
             "MgII solution degeneracy, ex. 2)",
@@ -1605,18 +1634,32 @@ def main(argv=None):
     panel_label(ax, "b")
 
     ax = axs[2]
-    h_defl, _ = np.histogram(z_defl, bins=np.arange(0.0, 1.0, 0.05))
-    ax.hist(z_defl, bins=np.arange(0.0, 1.0, 0.05), color=C_ACC,
-            edgecolor="white", linewidth=0.5)
+    dz, dth, dth_err = [], [], []
+    for r in xmatch_gal_rows:
+        if not r["spe_z"] or float(r["spe_z"]) >= 1.0:
+            continue
+        t = theta_e.get(id_by_object.get(r["lens_object_id"], ""))
+        if t is None:
+            continue
+        dz.append(float(r["spe_z"]))
+        dth.append(t[0])
+        dth_err.append([t[0] - t[1], t[2] - t[0]])
+    dz = np.array(dz); dth = np.array(dth)
+    dth_err = np.array(dth_err).T
+    ax.errorbar(dz, dth, yerr=dth_err, fmt="o", ms=5, color=C_ACC,
+                elinewidth=1.1, capsize=2, mec="k", mew=0.4, zorder=3)
     ax.axvline(ECLIPSE["z_deflector"], color="#9467bd", ls="--",
                label=f"ECLIPSE deflector median $z$={ECLIPSE['z_deflector']} "
                      f"(photo-z; Lines+26)")
+    ax.axhline(ECLIPSE["theta_e_median"], color="#9467bd", ls=":", lw=1.2,
+               label=f"ECLIPSE median $\\theta_E$={ECLIPSE['theta_e_median']}\"")
     ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1.30 * max(1, h_defl.max()))
+    ax.set_ylim(0, np.max(dth + dth_err[1]) * 1.25)
     ax.set_xlabel("galaxy $z_\\mathrm{spec}$ at the deflector position ($<1$)")
-    ax.set_ylabel("grade A/B lens candidates")
+    ax.set_ylabel("modelled $\\theta_E$ [$''$]")
     ax.set_title(f"{len(z_defl)} A/B lenses have a galaxy\nspectrum with "
-                 "$z_\\mathrm{spec} < 1$", fontsize=11)
+                 f"$z_\\mathrm{{spec}} < 1$ ({len(dz)} with modelled $\\theta_E$)",
+                 fontsize=11)
     ax.grid(alpha=0.2)
     ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
     panel_label(ax, "c")

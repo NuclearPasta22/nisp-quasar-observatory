@@ -162,8 +162,14 @@ just below the galaxy-lens regime.
 
 Per the repository convention that showcase images must never have a marker
 covering the target, all showcase cutouts are rendered with
-`render_image_cutout(..., mark_target=False)` (asinh stretch, colourbar,
-2" scale bar, RA/Dec title - the standard workbench image style):
+`render_image_cutout(..., mark_target=False, stretch="mtf")` using the
+display convention of the Euclid Q1 Strong Lensing Discovery Engine
+(Walmsley et al. 2025, arXiv:2503.15324): a 99.85th-percentile clip to
+suppress outlier flux, followed by midtone-transfer-function (MTF) scaling
+with the stretch factor solved so the mean scaled value is 0.2 - this keeps
+faint GCs, lensed companions and arc candidates visible next to bright
+deflector cores, where a plain percentile-asinh stretch washes them out
+(colourbar, 2" scale bar, RA/Dec title - the standard workbench image style):
 
 | File | Object | OBJ_ID / designation |
 |---|---|---|
@@ -181,10 +187,10 @@ covering the target, all showcase cutouts are rendered with
 | `03_gclens_vis.png` | the globular-cluster lens candidate, unobstructed |
 | `04_quasarlens_vis.png` | the galaxy + z=6.07 quasar candidate close pair, unobstructed |
 | `05_quasarlens_spectra.png` | NISP RGS spectra of both pair components (with the in-band non-verification caveat) |
-| `06_galaxylens_vis.png` | raw VIS + azimuthal residual of the arc candidate (2 panels) |
-| `07_lens_search_statistics.png` | D1/D2/D3 search statistics: pair separations, arc blobs (r vs elongation, SNR-coloured, threshold line), GC alignments |
+| `06_galaxylens_vis.png` | MTF-stretched VIS + azimuthal residual of the arc candidate (2 panels) |
+| `07_lens_search_statistics.png` | D1/D2/D3 search statistics as scatters: pair separation vs deflector m_VIS (quasar-z coloured), arc blobs (r vs elongation, SNR-coloured, threshold line), GC-source separation vs GC m_VIS (companion-mag coloured) |
 | `08_lensing_regime.png` | theta_E vs lens mass: star clusters -> GC/galaxy lenses -> quasar haloes, with the three showcase systems marked |
-| `09_lens_sample_statistics.png` | Part A literature benchmark (SLDE x spectroscopy) against the Part D blind-search yield |
+| `09_lens_sample_statistics.png` | Part A literature benchmark (SLDE x spectroscopy) as scatters: quasar-spectrum z vs continuum S/N, z vs modelled theta_E, deflector z_spec vs modelled theta_E - against the Part D blind-search yield |
 | `gc_candidates_ngc1399.csv` | the blind GC candidate catalogue |
 | `lens_search_close_pairs.csv` | D1: 26 galaxy-quasar close pairs (0.3-2.0") |
 | `lens_search_gc_alignments.csv` | D2: nearest 50 of the 299 GC x extended-source alignments |

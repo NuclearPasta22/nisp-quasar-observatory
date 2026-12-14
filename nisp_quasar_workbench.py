@@ -1205,14 +1205,59 @@ def fetch_image_cutout(ra_deg: float, dec_deg: float, radius_arcsec: float,
     return out_fits
 
 
+def mtf_display_scale(data: np.ndarray, mean_target: float = 0.2,
+                      clip_percentile: float = 99.85) -> np.ndarray:
+    """Midtone-transfer-function (MTF) display scaling of a cutout.
+
+    This is the cutout-display convention of the Euclid Q1 Strong Lensing
+    Discovery Engine (Walmsley et al. 2025, arXiv:2503.15324; SLDE F,
+    arXiv:2603.28580): apply a 99.85th-percentile clip to suppress outlier
+    flux values, normalise to [0, 1], then apply the midtone transfer
+    function MTF(x) = (m - 1) x / ((2 m - 1) x - m) with the stretch factor
+    m solved by bisection so that the mean scaled value equals
+    ``mean_target`` (the SLDE choice is 0.2).  MTF(0)=0, MTF(1)=1 and
+    MTF(m)=1/2, so the transform boosts the midtones: faint structure
+    (e.g. globular clusters around a bright cD galaxy, or a lensed arc
+    next to a massive deflector) stays visible against the dark sky even
+    when the central core dominates the pixel histogram.
+    """
+    finite = np.isfinite(data)
+    if finite.sum() < 10:
+        raise RuntimeError("cutout image is empty (no finite pixels)")
+    hi = float(np.nanpercentile(data[finite], clip_percentile))
+    if not np.isfinite(hi) or hi <= 0:
+        hi = float(np.nanmax(data[finite]))
+    if not np.isfinite(hi) or hi <= 0:
+        raise RuntimeError("cutout has no positive flux to scale")
+    x = np.clip(data, 0.0, hi) / hi
+    x[~finite] = 0.0
+    lo, up = 0.005, 0.995
+    y = x
+    for _ in range(64):
+        m = 0.5 * (lo + up)
+        y = ((m - 1.0) * x) / (((2.0 * m - 1.0) * x) - m)
+        if float(y[finite].mean()) > mean_target:
+            lo = m          # output too bright -> increase the stretch factor
+        else:
+            up = m
+    return np.clip(y, 0.0, 1.0)
+
+
 def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
                         out_png: Path, label: str, collection: str = "VIS",
-                        mark_target: bool = True) -> None:
-    """Render a FITS cutout as a PNG with an asinh stretch, target marker and scale bar.
+                        mark_target: bool = True,
+                        stretch: str = "asinh") -> None:
+    """Render a FITS cutout as a PNG with a display stretch, target marker and scale bar.
 
     Set ``mark_target=False`` for unobstructed showcase images of the object
     itself (e.g. a strong lens): the overlay marker would otherwise sit on top
     of the feature of interest.
+
+    ``stretch`` selects the display scaling: ``"asinh"`` (the historical
+    workbench default, percentile-clipped asinh) or ``"mtf"``, the Euclid
+    Q1 Strong Lensing Discovery Engine midtone-transfer-function scaling
+    (see :func:`mtf_display_scale`); use ``"mtf"`` for publication-grade
+    VIS showcase images of faint structure around bright lenses.
     """
     from astropy.wcs import WCS
     with fits.open(fits_path) as hdul:
@@ -1229,7 +1274,16 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
         vmin, vmax = float(np.nanmin(data)), float(np.nanmax(data))
     if vmax <= vmin:
         raise RuntimeError("cutout image has no usable contrast")
-    stretched = np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None))
+    if stretch == "mtf":
+        stretched = mtf_display_scale(data)
+        cb_label = "MTF-scaled flux (mean 0.2, 99.85% clip)"
+        stretch_txt = "MTF stretch"
+    elif stretch == "asinh":
+        stretched = np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None))
+        cb_label = "arcsinh(flux)"
+        stretch_txt = "asinh stretch"
+    else:
+        raise ValueError(f"unknown stretch '{stretch}' (use 'asinh' or 'mtf')")
 
     fig, ax = plt.subplots(figsize=(6.4, 6.4))
     im = ax.imshow(stretched, origin="lower", cmap="gray", aspect="equal")
@@ -1259,10 +1313,10 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
         ax.text(0.98, 0.04, f"{pix_scale:.2f}\u2033/px", color="white", ha="right", va="bottom",
                 fontsize=8, transform=ax.transAxes)
     ax.set_title(f"{collection} cutout \u2014 {label}\n"
-                 f"RA={ra_deg:.6f}\u00b0 Dec={dec_deg:+.6f}\u00b0 (asinh stretch)", fontsize=9)
+                 f"RA={ra_deg:.6f}\u00b0 Dec={dec_deg:+.6f}\u00b0 ({stretch_txt})", fontsize=9)
     ax.set_xlabel("x [px]")
     ax.set_ylabel("y [px]")
-    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="arcsinh(flux)")
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cb_label)
     fig.tight_layout()
     fig.savefig(out_png, dpi=150)
     plt.close(fig)
