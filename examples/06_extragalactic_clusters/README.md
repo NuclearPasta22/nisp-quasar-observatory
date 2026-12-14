@@ -173,14 +173,18 @@ just below the galaxy-lens regime.
 
 Per the repository convention that showcase images must never have a marker
 covering the target, all showcase cutouts are rendered with
-`render_image_cutout(..., mark_target=False, stretch="mtf")` using the
-display convention of the Euclid Q1 Strong Lensing Discovery Engine
+`render_image_cutout(..., mark_target=False, stretch="mtf", style="showcase")`
+using the display convention of the Euclid Q1 Strong Lensing Discovery Engine
 (Walmsley et al. 2025, arXiv:2503.15324): a 99.85th-percentile clip to
 suppress outlier flux, followed by midtone-transfer-function (MTF) scaling
 with the stretch factor solved so the mean scaled value is 0.2 - this keeps
 faint GCs, lensed companions and arc candidates visible next to bright
-deflector cores, where a plain percentile-asinh stretch washes them out
-(colourbar, 2" scale bar, RA/Dec title - the standard workbench image style).
+deflector cores, where a plain percentile-asinh stretch washes them out.
+Showcase layout follows journal practice (Nature/A+A/RAS): no pixel axes, no
+colour bar, no coordinates burned into the image - a clean grey-bordered
+frame, a white scale bar (2" small fields, 10" wide fields), a North-East
+compass, and a thin caption strip below the image; the pixel scale, stretch
+and coordinates live in the caption, not on the sky image.
 The showcase fields are wide (60-81" for the lens systems, 351"x522" for the
 NGC 1399 field) so each system sits in its environment instead of filling the
 frame; the arc SEARCH itself still runs on its methodological 15" stamp.
@@ -203,10 +207,10 @@ cannot be fetched is skipped with a warning instead of aborting the run.
 |---|---|
 | `01_ngc1399_vis_field.png` | unobstructed 351"x522" VIS field: the cD galaxy and its GC system |
 | `02_gc_population.png` | GC radial profile + injection completeness + GCLF fit vs Jordan+07 expectation |
-| `03_gc_lensing_statistics.png` | GC lensing statistics (He+18 method): (a) sample mass function, (b) theta_E vs mass for every candidate (all mas-scale, below the VIS PSF), (c) observed GC x source alignments vs the local-density chance null and the tiny lensing expectation, (d) theta_E(z_l) of a 1e6 Msun lens over the DR1 quasar redshift distribution |
+| `03_gc_lensing_statistics.png` | GC lensing statistics (He+18 method): (a) sample mass function, (b) theta_E vs mass for every candidate (all mas-scale, below the VIS PSF), (c) observed GC x source alignments vs the PA-randomisation null distribution (200 draws, p = 0.005) and the ~10^4x smaller lensing expectation, (d) theta_E(z_l) of a 1e6 Msun lens with the DR1 quasar redshift distribution as a marginal strip |
 | `04_quasarlens_vis.png` | the galaxy + z=6.07 quasar candidate close pair, unobstructed |
 | `05_quasarlens_spectra.png` | NISP RGS spectra of both pair components (with the in-band non-verification caveat) |
-| `06_galaxylens_vis.png` | MTF-stretched VIS + azimuthal residual of the arc candidate (2 panels) |
+| `06_galaxylens_vis.png` | showcase VIS panel (no axes/colourbar) + azimuthal residual of the arc candidate (2 panels) |
 | `07_lens_search_statistics.png` | D1/D2/D3 search statistics as scatters: pair separation vs deflector m_VIS (quasar-z coloured), arc blobs (r vs elongation, SNR-coloured, threshold line), GC-source separation vs GC m_VIS (companion-mag coloured) |
 | `08_lensing_regime.png` | theta_E vs lens mass: star clusters -> GC/galaxy lenses -> quasar haloes, with the three showcase systems marked |
 | `09_lens_sample_statistics.png` | Part A literature benchmark (SLDE x spectroscopy) as scatters: quasar-spectrum z vs continuum S/N, z vs modelled theta_E, deflector z_spec vs modelled theta_E - against the Part D blind-search yield |

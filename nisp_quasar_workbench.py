@@ -1243,15 +1243,47 @@ def mtf_display_scale(data: np.ndarray, mean_target: float = 0.2,
     return np.clip(y, 0.0, 1.0)
 
 
+def _add_ne_compass(ax, wcs, shape) -> None:
+    """Small North-East compass in the top-right corner of a showcase image."""
+    try:
+        ny, nx = shape
+        cx, cy = 0.90 * nx, 0.90 * ny
+        L = 0.055 * min(nx, ny)
+        ra0, dec0 = wcs.wcs_pix2world(cx, cy, 0)
+        ra_n, dec_n = wcs.wcs_pix2world(cx, cy + L, 0)
+        ra_e, dec_e = wcs.wcs_pix2world(cx + L, cy, 0)
+        dra_n = (ra_n - ra0) * math.cos(math.radians(dec0))
+        dra_e = (ra_e - ra0) * math.cos(math.radians(dec0))
+        ang_n = math.degrees(math.atan2(dec_n - dec0, dra_n))
+        ang_e = math.degrees(math.atan2(dec_e - dec0, dra_e))
+        for ang, lbl in ((ang_n, "N"), (ang_e, "E")):
+            dx, dy = L * math.cos(math.radians(ang)), L * math.sin(math.radians(ang))
+            ax.annotate("", xy=(cx + dx, cy + dy), xytext=(cx, cy),
+                        arrowprops=dict(arrowstyle="->", color="white", lw=1.3))
+            ax.text(cx + 1.28 * dx, cy + 1.28 * dy, lbl, color="white",
+                    fontsize=9, ha="center", va="center")
+    except Exception:
+        pass
+
+
 def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
                         out_png: Path, label: str, collection: str = "VIS",
                         mark_target: bool = True,
-                        stretch: str = "asinh") -> None:
+                        stretch: str = "asinh",
+                        style: str = "diagnostic") -> None:
     """Render a FITS cutout as a PNG with a display stretch, target marker and scale bar.
 
     Set ``mark_target=False`` for unobstructed showcase images of the object
     itself (e.g. a strong lens): the overlay marker would otherwise sit on top
     of the feature of interest.
+
+    ``style`` selects the layout: ``"diagnostic"`` (the historical workbench
+    default: pixel axes, colour bar, coordinate title -- for pipeline QA) or
+    ``"showcase"`` (journal presentation: clean borderless frame, scale bar,
+    North-East compass, and a thin caption strip *below* the image; no pixel
+    axes, no colour bar, no coordinates burned into the sky image -- the
+    convention of Nature, A+A and RAS showcase figures, where display details
+    belong in the caption, not on the image).
 
     ``stretch`` selects the display scaling: ``"asinh"`` (the historical
     workbench default, percentile-clipped asinh) or ``"mtf"``, the Euclid
@@ -1285,8 +1317,17 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     else:
         raise ValueError(f"unknown stretch '{stretch}' (use 'asinh' or 'mtf')")
 
-    fig, ax = plt.subplots(figsize=(6.4, 6.4))
+    show = (style == "showcase")
+    if style not in ("diagnostic", "showcase"):
+        raise ValueError(f"unknown style '{style}' (use 'diagnostic' or 'showcase')")
+    fig_w, fig_h = (6.4, 7.0) if show else (6.4, 6.4)
+    fig = plt.figure(figsize=(fig_w, fig_h))
+    ax = fig.add_axes([0.06, 0.30 if show else 0.11, 0.88, 0.66 if show else 0.84])
     im = ax.imshow(stretched, origin="lower", cmap="gray", aspect="equal")
+    if show:
+        ax.set_xticks([]); ax.set_yticks([])
+        for sp in ax.spines.values():
+            sp.set_color("#bbbbbb"); sp.set_linewidth(0.8)
     wcs = WCS(header)
     pix_scale = None
     for key in ("CD1_1", "CDELT1"):
@@ -1312,12 +1353,33 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
                 color="white", ha="center", va="bottom", fontsize=10)
         ax.text(0.98, 0.04, f"{pix_scale:.2f}\u2033/px", color="white", ha="right", va="bottom",
                 fontsize=8, transform=ax.transAxes)
-    ax.set_title(f"{collection} cutout \u2014 {label}\n"
-                 f"RA={ra_deg:.6f}\u00b0 Dec={dec_deg:+.6f}\u00b0 ({stretch_txt})", fontsize=9)
-    ax.set_xlabel("x [px]")
-    ax.set_ylabel("y [px]")
-    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cb_label)
-    fig.tight_layout()
+    if show:
+        # caption strip below the image: the journal-figure convention
+        fig.text(0.06, 0.185, f"Euclid {collection} \u2014 {label}", fontsize=10,
+                 color="#212121", va="top")
+        fig.text(0.06, 0.135,
+                 f"{pix_scale:.2f}\u2033/px \u00b7 {stretch_txt} \u00b7 "
+                 f"RA={ra_deg:.5f}\u00b0 Dec={dec_deg:+.5f}\u00b0",
+                 fontsize=8, color="#555555", va="top")
+        # scale bar, bottom-left inside the frame
+        if pix_scale and pix_scale > 0:
+            bar_arcsec = 2.0 if data.shape[1] * pix_scale < 60 else 10.0
+            bar_pix = bar_arcsec / pix_scale
+            x0, y0 = 0.07 * data.shape[1], 0.07 * data.shape[0]
+            ax.plot([x0, x0 + bar_pix], [y0, y0], color="white", lw=2.2)
+            ax.text(x0 + bar_pix / 2.0, y0 + 0.018 * data.shape[0],
+                    f"{bar_arcsec:.0f}\u2033", color="white", ha="center",
+                    va="bottom", fontsize=10)
+            # North-East compass, top-right inside the frame
+            _add_ne_compass(ax, wcs, data.shape)
+    else:
+        ax.set_title(f"{collection} cutout \u2014 {label}\n"
+                     f"RA={ra_deg:.6f}\u00b0 Dec={dec_deg:+.6f}\u00b0 ({stretch_txt})",
+                     fontsize=9)
+        ax.set_xlabel("x [px]")
+        ax.set_ylabel("y [px]")
+        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cb_label)
+        fig.tight_layout()
     fig.savefig(out_png, dpi=150)
     plt.close(fig)
 

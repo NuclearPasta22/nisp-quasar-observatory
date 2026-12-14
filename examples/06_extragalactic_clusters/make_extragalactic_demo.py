@@ -1272,6 +1272,7 @@ def main(argv=None):
         summary["gc_align_null_std"] = null_std
         summary["gc_align_p_rot"] = p_rot
         summary["gc_align_lensing_exp"] = float(n_lens_exp)
+        np.save(run_dir / "_cache" / "gc_align_null.npy", n_null)
         log(f"      chance null (PA randomisation, 200 draws): "
             f"{null_mean:.1f} +/- {null_std:.1f} expected vs "
             f"{len(gc_alignments)} observed (p = {p_rot:.3f})")
@@ -1444,9 +1445,8 @@ def main(argv=None):
         qc_showcase_cutout(f1399, NGC1399["ra"], NGC1399["dec"], "ngc1399 (fig 01)")
         wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
                                run_dir / "01_ngc1399_vis_field.png",
-                               "NGC 1399 (Fornax cD) \u2014 the point sources around "
-                               "it are its globular-cluster system",
-                               mark_target=False, stretch="mtf")
+                               "NGC 1399 and its globular-cluster system (Fornax)",
+                               mark_target=False, stretch="mtf", style="showcase")
     else:
         log("  WARNING: skipping figure 01 (no imaging)")
 
@@ -1472,7 +1472,7 @@ def main(argv=None):
         ax.set_ylabel(r"surface density [arcmin$^{-2}$]")
         ax.set_title("Radial profile", fontsize=12)
         ax.grid(alpha=0.2, which="both", lw=0.4)
-        ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+        ax.legend(fontsize=8, frameon=False, loc="upper right")
         panel_label(ax, "a")
 
         ax = axs[1]
@@ -1510,7 +1510,7 @@ def main(argv=None):
         ax.set_yscale("symlog", linthresh=1.0)
         ax.set_ylim(-2, 2.2 * np.nanmax(corr + corr_err))
         ax.grid(alpha=0.2)
-        ax.legend(fontsize=8, framealpha=0.9, loc="upper left")
+        ax.legend(fontsize=8, frameon=False, loc="upper left")
         ax.text(0.97, 0.60,
                 f"$m_\\mathrm{{TO}} = {m_to:.2f} \\pm {perr[0]:.2f}$\n"
                 f"$\\sigma = {sig_m:.2f} \\pm {perr[1]:.2f}$\n"
@@ -1518,18 +1518,13 @@ def main(argv=None):
                 transform=ax.transAxes, ha="right", va="top", fontsize=9,
                 bbox=dict(boxstyle="round", fc="white", ec="#999999", alpha=0.9))
         panel_label(ax, "c")
-        fig.suptitle("The globular-cluster system of NGC 1399, measured blind in "
-                     "DR1 VIS imaging", fontsize=13, y=0.97)
+        fig.suptitle("The globular-cluster system of NGC 1399, measured blind "
+                     "in DR1 VIS", fontsize=13, y=0.97)
         fig.text(0.055, 0.015,
-                 "Blind reduction: block-median background + local-RMS maps, "
-                 "VIS-PSF matched-filter detection, star-calibrated concentration "
-                 "cut, injection completeness inside the analysed annulus.\n"
-                 "Control field: NGC 1404 annulus (its intracluster GCs bias the "
-                 "fitted turnover bright). Expected turnover m$_{TO}$ = 24.07; "
-                 "N$_{GC}$ to 45$'$: ~3300 (Dirsch+03: 6450$\\pm$700).\n"
-                 "References: Dirsch et al. 2003 (arXiv:astro-ph/0301223); "
-                 "Jord\u00e1n et al. 2007 (ApJS 169, 213); Blakeslee et al. 2009 "
-                 "(ApJ 694, 556); Bertin & Arnouts 1996 (A&AS 117, 393).",
+                 "Blind PSF-matched photometry; control field NGC 1404. "
+                 "References: Dirsch+03 (arXiv:astro-ph/0301223); "
+                 "Jord\u00e1n+07 (ApJS 169, 213); Bertin & Arnouts 1996 "
+                 "(A&AS 117, 393).",
                  fontsize=8, color="#555555")
         fig.savefig(run_dir / "02_gc_population.png", dpi=180)
         plt.close(fig)
@@ -1564,8 +1559,8 @@ def main(argv=None):
                               left=0.06, right=0.945, top=0.885, bottom=0.115)
         axa, axb = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
         axc, axd = fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[1, 1])
-        fig.suptitle("Lensing by the blind globular-cluster sample: "
-                     "every candidate as a point-mass lens", fontsize=13, y=0.965)
+        fig.suptitle("Globular clusters as strong lenses: the DR1 blind Fornax sample",
+                     fontsize=13, y=0.965)
 
         # (a) GC mass function dN/dlogM (raw counts; the mass scale comes from
         # the GCLF calibration.  The completeness roll-off is marked: only the
@@ -1595,7 +1590,7 @@ def main(argv=None):
         axa.set_xlabel(r"GC mass [M$_\odot$]")
         axa.set_ylabel(r"dN/dlogM [M$_\odot^{-1}$]")
         axa.set_title("Mass function of the blind GC sample", fontsize=12)
-        axa.legend(fontsize=8.5, loc="lower left")
+        axa.legend(fontsize=8.5, loc="lower left", frameon=False)
         panel_label(axa, "a")
 
         # (b) theta_E vs mass for every GC: all mas-scale
@@ -1613,36 +1608,51 @@ def main(argv=None):
         axb.set_xlabel(r"GC mass [M$_\odot$]")
         axb.set_ylabel(r"$\theta_E$ [$''$]")
         axb.set_title(r"Every GC is a mas-scale lens ($\theta_E \ll$ PSF)", fontsize=12)
-        axb.legend(fontsize=8.5, loc="lower right")
+        axb.legend(fontsize=8.5, loc="lower right", frameon=False)
         panel_label(axb, "b")
 
-        # (c) chance-alignment null for the GC x source pairs
+        # (c) chance-alignment null: the PA-randomisation distribution of the
+        # GC x extended-source pair count, with the observed count marked --
+        # the standard randomisation-test presentation (He+18)
         n_obs = summary.get("gc_align_obs", len(gc_alignments))
         n_ch = summary.get("gc_align_null_mean", summary.get("gc_align_chance_exp", float("nan")))
         s_ch = summary.get("gc_align_null_std", 0.0)
         n_le = summary.get("gc_align_lensing_exp", float("nan"))
         p_ch = summary.get("gc_align_p_rot", float("nan"))
-        vals = [n_obs, n_ch, max(n_le, 1e-4)]
-        bar_labels = [f"observed pairs\n({n_obs:.0f})",
-                      f"chance null\n(PA randomisation:\n{n_ch:.1f} $\\pm$ {s_ch:.1f})",
-                      f"expected from lensing\n({n_le:.1e})"]
-        bars = axc.bar(range(3), vals, width=0.62,
-                       color=[C_DATA, C_GREY, C_LIT],
-                       zorder=3)
-        axc.errorbar([1], [n_ch], yerr=[2 * s_ch], fmt="none", ecolor="#212121",
-                     elinewidth=1.2, capsize=4, zorder=4)
-        axc.set_yscale("log")
-        axc.set_ylim(2e-5, 6 * max(vals))
-        axc.set_xticks(range(3))
-        axc.set_xticklabels(bar_labels, fontsize=9)
-        for b_, v_ in zip(bars, vals):
-            axc.text(b_.get_x() + b_.get_width() / 2, v_ * 1.35, f"{v_:g}",
-                     ha="center", fontsize=9, color="#212121")
-        axc.set_ylabel("GC $\\times$ source pairs within 0.3$''$--2.5$''$")
-        verdict = ("consistent with chance coincidences" if not (p_ch == p_ch) or p_ch > 0.01
-                   else "excess = physical GC clustering ($\\sim$10$^4$x lensing)")
-        axc.set_title(f"Alignment test: {verdict} (p = {p_ch:.2f})",
-                      fontsize=12)
+        null_path = run_dir / "_cache" / "gc_align_null.npy"
+        if null_path.exists():
+            n_null_f = np.load(null_path)
+            axc.hist(n_null_f, bins=25, color=C_GREY, alpha=0.9, zorder=2,
+                     label=f"PA-randomised null ({len(n_null_f)} draws)")
+            axc.axvline(float(n_ch), color=C_MODEL, ls="--", lw=1.2, zorder=3)
+            axc.axvline(float(n_obs), color=C_DATA, lw=1.8, zorder=4,
+                        label=f"observed pairs ({n_obs:.0f})")
+            xmax = max(float(n_obs), float(np.max(n_null_f)))
+            axc.set_xlim(0.0, 1.12 * xmax)
+            axc.set_ylim(0, 1.25 * float(np.max(np.histogram(n_null_f, bins=25)[0])))
+            axc.text(n_obs, 1.02, f"  p = {p_ch:.3f}", color=C_DATA,
+                     fontsize=9, ha="left", va="bottom", transform=axc.get_xaxis_transform())
+            axc.legend(fontsize=8.5, loc="upper right", frameon=False)
+            axc.text(0.03, 0.95,
+                     f"null: {n_ch:.0f} $\\pm$ {s_ch:.0f};  lensing expectation "
+                     f"{n_le:.1e} pairs",
+                     transform=axc.transAxes, ha="left", va="top", fontsize=8,
+                     color="0.25")
+        else:
+            # cache missing (e.g. --no-download rerun): fall back to the
+            # summary moments of the same deterministic null
+            axc.errorbar([n_ch], [0.5], xerr=[[2 * s_ch], [2 * s_ch]],
+                         fmt="o", color=C_GREY, ms=7, elinewidth=1.2, capsize=4,
+                         zorder=3, label="PA-randomised null $\\pm$ 2$\\sigma$")
+            axc.errorbar([n_obs], [0.5], fmt="o", color=C_DATA, ms=7,
+                         zorder=4, label=f"observed pairs ({n_obs:.0f})")
+            axc.set_xlim(0, 1.25 * max(n_obs, n_ch + 2 * s_ch))
+            axc.set_ylim(0, 1)
+            axc.set_yticks([])
+            axc.legend(fontsize=8.5, loc="upper right", frameon=False)
+        axc.set_xlabel("GC $\\times$ extended-source pairs within 0.3$''$--2.5$''$")
+        axc.set_ylabel("draws")
+        axc.set_title("Alignment test vs PA-randomised null", fontsize=12)
         panel_label(axc, "c")
 
         # (d) the redshift bridge to the repo's quasar cosmology (examples/04)
@@ -1651,18 +1661,21 @@ def main(argv=None):
         axd.plot(zl_grid, np.array(th_gc_z) * 1000.0, "-", color="#212121", lw=1.4,
                  label=r"$10^6$ M$_\odot$ compact lens, $z_s=1.5$")
         # DR1 quasar candidate redshift distribution (example 4 cosmology demo)
+        # shown as a normalised marginal strip along the bottom -- no twin axis
         qcos = HERE.parent / "04_snr_survey" / "quasar_cosmology_counts.csv"
         if qcos.exists():
             with open(qcos) as fh_:
                 qrows = [r for r in csv.DictReader(fh_)]
             qz = np.array([float(r["z_mid"]) for r in qrows])
             qn = np.array([float(r["dN/dz_per_deg2"]) for r in qrows])
-            axd2 = axd.twinx()
-            axd2.fill_between(qz, 0, qn, color=C_LIT, alpha=0.16, zorder=1)
-            axd2.set_ylabel("DR1 quasar candidates /deg$^2$/dz", fontsize=9,
-                            color=C_LIT)
-            axd2.tick_params(axis="y", labelcolor=C_LIT)
-            axd2.set_ylim(0, 1.35 * qn.max())
+            axins = axd.inset_axes([0.09, 0.13, 0.46, 0.09])
+            axins.fill_between(qz, 0, qn / qn.max(), color=C_LIT, alpha=0.40, lw=0)
+            axins.set_xticks([]); axins.set_yticks([])
+            for sp in axins.spines.values():
+                sp.set_color("#9e9e9e"); sp.set_linewidth(0.7)
+            axins.text(0.99, 1.35, "DR1 quasar $z$ distribution (example 4)",
+                       transform=axins.transAxes, ha="right", va="bottom",
+                       fontsize=7.5, color=C_LIT)
         axd.axhline(1.87, color=C_DATA, ls="--", lw=1.3,
                     label="quasar halo $\\theta_E$ ~ 1.9$''$ (repo D1 flagship)")
         axd.axvline(z_l_fornax, color=C_ACC, ls=":", lw=1.3,
@@ -1674,16 +1687,12 @@ def main(argv=None):
         axd.set_ylabel(r"$\theta_E$ [mas]")
         axd.set_title("Why GC lenses stay mas-scale at any plausible $z_l$",
                       fontsize=12)
-        axd.legend(fontsize=8.5, loc="upper left")
+        axd.legend(fontsize=8.5, loc="upper left", frameon=False)
         panel_label(axd, "d")
 
-        footnote(fig, "GC masses from m_VIS via the GCLF calibration "
-                      "(M$_V^{TO}$=-7.4 $\\equiv$ 3e5 M$_\\odot$); point-mass "
-                      "$\\theta_E$(a). Chance null from the local extended-source "
-                      "density. Perturber rates: He+18 arXiv:1707.01849 "
-                      "(Virgo GCs $\\gtrsim10^6$ M$_\\odot$: 1.5-9 arcsec$^{-2}$ near "
-                      "$\\theta_E$, comparable to all DM subhaloes). GCLF width "
-                      "anchored to Jordán+07/Villegas+10 (arXiv:1004.2883).",
+        footnote(fig, "GC masses from m_VIS via the GCLF (Jordán+07/Villegas+10, "
+                      "arXiv:1004.2883); null test after He+18 (arXiv:1707.01849); "
+                      "point-mass $\\theta_E$.",
                  y=0.012)
         fig.savefig(run_dir / "03_gc_lensing_statistics.png", dpi=180)
         plt.close(fig)
@@ -1697,12 +1706,11 @@ def main(argv=None):
     if fp_pair is not None:
         wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
                                run_dir / "04_quasarlens_vis.png",
-                               f"quasar-lens candidate {pair_iau} \u2014 deflector "
-                               f"OBJ {flagship_pair['gal_object_id']} (z={flagship_pair['gal_z']:.3f}, "
-                               f"m={flagship_pair['gal_vis_mag']:.2f}) + quasar candidate "
-                               f"OBJ {flagship_pair['qso_object_id']} (z={flagship_pair['qso_z']:.3f}) "
-                               f"at {flagship_pair['sep_arcsec']:.2f}\"",
-                               mark_target=False, stretch="mtf")
+                               f"quasar-lens candidate {pair_iau} "
+                               f"(z={flagship_pair['gal_z']:.3f} deflector + "
+                               f"z={flagship_pair['qso_z']:.3f} quasar, "
+                               f"{flagship_pair['sep_arcsec']:.2f}\" separation)",
+                               mark_target=False, stretch="mtf", style="showcase")
     else:
         log("  WARNING: skipping figure 04 (no imaging)")
 
@@ -1735,7 +1743,7 @@ def main(argv=None):
         ax.set_title(f"{role_name} \u2014 OBJ_ID {flagship_pair[f'{role}_object_id']}",
                      fontsize=12)
         ax.grid(alpha=0.2)
-        ax.legend(loc="upper right", fontsize=9, framealpha=0.9)
+        ax.legend(loc="upper right", fontsize=9, frameon=False)
         for rest, name in ((1215.67, "Ly$\\alpha$"), (1549.06, "CIV"),
                            (1908.7, "CIII]"), (2798.75, "MgII"),
                            (6562.8, "H$\\alpha$"), (5006.8, "[OIII]")):
@@ -1787,9 +1795,13 @@ def main(argv=None):
         # tangential feature survives next to the massive deflector core;
         # right: percentile-asinh diagnostic map of the residual (signed).
         shown_l = wb.mtf_display_scale(data_g)
-        im_l = axl.imshow(shown_l, origin="lower", cmap="gray", aspect="equal")
-        cb = fig.colorbar(im_l, ax=axl, fraction=0.046, pad=0.04)
-        cb.set_label("MTF-scaled flux (mean 0.2, 99.85% clip)", fontsize=9)
+        axl.imshow(shown_l, origin="lower", cmap="gray", aspect="equal")
+        axl.set_xticks([]); axl.set_yticks([])
+        for sp in axl.spines.values():
+            sp.set_color("#bbbbbb"); sp.set_linewidth(0.8)
+        # compass instead of a colour bar: display scaling belongs in the
+        # caption (Nature/A+A convention); the residual panel stays
+        # quantitative
         v0, v1 = np.nanpercentile(dres_g[np.isfinite(dres_g)], [1.0, 99.8])
         im_r = axr.imshow(np.arcsinh(np.clip((dres_g - v0) / (v1 - v0), 0.0, None)),
                           origin="lower", cmap="gray", aspect="equal")
@@ -1801,13 +1813,14 @@ def main(argv=None):
             ax.plot([x0, x0 + bar_pix], [y0, y0], color="white", lw=2)
             ax.text(x0 + bar_pix / 2, y0 + 0.02 * img.shape[0], "2\u2033", color="white",
                     ha="center", va="bottom", fontsize=10)
-            ax.text(0.98, 0.04, f"{pix_g:.2f}\u2033/px", color="white", ha="right",
-                    va="bottom", fontsize=8, transform=ax.transAxes)
-            ax.set_xlabel("x [px]")
-            ax.set_ylabel("y [px]")
-        axl.set_title("DR1 VIS cutout (SLDE MTF stretch)\n"
-                      f"massive-lens candidate {arc_showcase['iau']}",
-                      fontsize=11)
+        axr.set_xlabel("x [px]")
+        axr.set_ylabel("y [px]")
+        try:
+            from astropy.wcs import WCS as _WCS6
+            wb._add_ne_compass(axl, _WCS6(hdr_g), data_g.shape)
+        except Exception:
+            pass
+        axl.set_title(f"DR1 VIS field \u2014 {arc_showcase['iau']}", fontsize=11)
         axr.set_title("Azimuthal-symmetry residual (arc-search map)\n"
                       f"tangential blob: r = {arc_showcase['cand']['r_arcsec']:.2f}\", "
                       f"SNR = {arc_showcase['cand']['snr']:.0f}, "
@@ -1822,25 +1835,14 @@ def main(argv=None):
                                  ls="--", lw=1.0))
         panel_label(axl, "a")
         panel_label(axr, "b")
-        fig.suptitle("Blind arc search: the axisymmetric galaxy model is "
-                     "subtracted and the residual tested for tangential "
-                     "features", fontsize=13, y=0.97)
+        fig.suptitle("Massive-galaxy lens candidate: VIS field and arc-search residual",
+                     fontsize=13, y=0.97)
         fig.text(0.05, 0.012,
-                 f"Deflector: OBJ {d['object_id']}, z = {d['z']:.3f}, "
-                 f"m_VIS = {d['vis_mag']:.2f}; blob 1$-$b/a = "
-                 f"{arc_showcase['cand']['elongation']:.2f}. Method: "
-                 "median-annulus azimuthal model of the deflector light, "
-                 "4$\\sigma$ connected-blob detection in a 0.6\u20133.5$''$ "
-                 "annulus, PSF-locus elongation cut, tangential-alignment test.\n"
-                 "The blob radius ~ $\\theta_E$ implies "
-                 "$\\sigma_{\\mathrm{SIS}} \\approx "
-                 f"{arc_showcase['sigma_implied']:.0f}$ km/s \u2014 an "
-                 "unconfirmed candidate (lensed image or faint companion).\n"
-                 "References: Gavazzi et al. 2014 (arXiv:1404.4409); More et "
-                 "al. 2016 (arXiv:1509.06540); Jacobs et al. 2019 "
-                 "(arXiv:1902.07071); VIS display: SLDE MTF scaling, 99.85% "
-                 "clip + mean-scaled-value 0.2 (Walmsley et al. 2025, "
-                 "arXiv:2503.15324).",
+                 f"Deflector OBJ {d['object_id']}: z = {d['z']:.3f}, m_VIS = {d['vis_mag']:.2f}; "
+                 f"blob r = {arc_showcase['cand']['r_arcsec']:.2f}\" \u2248 \u03b8_E, SNR = {arc_showcase['cand']['snr']:.0f}, "
+                 f"\u03c3_SIS \u2248 {arc_showcase['sigma_implied']:.0f} km/s (unconfirmed candidate).\n"
+                 "Methods: Gavazzi+14 (arXiv:1404.4409); More+16 (arXiv:1509.06540); "
+                 "VIS display: SLDE MTF scaling (arXiv:2503.15324).",
                  fontsize=8, color="#555555")
         fig.tight_layout(rect=(0, 0.085, 1, 0.90))
         fig.savefig(run_dir / "06_galaxylens_vis.png", dpi=180)
@@ -1868,15 +1870,9 @@ def main(argv=None):
         ax.set_title(f"D1: {len(seps)} quasar $\\times$ galaxy close pairs",
                      fontsize=12)
         ax.grid(alpha=0.2)
-        ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+        ax.legend(fontsize=8, frameon=False, loc="upper right")
         cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
         cb.set_label("quasar SPE $z$", fontsize=9)
-        ax.text(0.03, 0.72,
-                "21,353 deep-field QSO candidates ($z>1.5$)\n"
-                "$\\times$ 1,178 bright deflectors ($0.2<z<1.0$)\n"
-                "EDF-N, 0.3$^\\circ$ cone; separations 0.3\u20132.0\"",
-                transform=ax.transAxes, ha="left", va="top", fontsize=8,
-                color="0.25")
         panel_label(ax, "a")
     else:
         ax.text(0.5, 0.5, "D1 unavailable (archive/TAP)",
@@ -1906,7 +1902,7 @@ def main(argv=None):
             ax_c.set_ylabel("residual-blob elongation 1$-$b/a")
             ax_c.set_ylim(0, 1.05)
             ax_c.set_xlim(0.4, 3.7)
-            ax_c.legend(fontsize=8, framealpha=0.9, loc="upper left")
+            ax_c.legend(fontsize=8, frameon=False, loc="upper left")
     ax_c.set_title("D3: residual blobs vs the PSF locus", fontsize=12)
     ax_c.grid(alpha=0.2)
     if ax_c.collections:
@@ -1928,30 +1924,19 @@ def main(argv=None):
                     label=f"flagship GC alignment {gc_lens['sep']:.2f}\"")
         ax.set_xlim(0.2, 2.6)
         ax.set_ylim(np.max(ga_gmag) + 0.4, np.min(ga_gmag) - 0.4)  # bright up
-        ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+        ax.legend(fontsize=8, frameon=False, loc="upper right")
         cb = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
         cb.set_label("extended source $m_\\mathrm{VIS}$", fontsize=9)
     ax.set_xlabel("GC $\\rightarrow$ extended-source separation [arcsec]")
     ax.set_ylabel("GC $m_\\mathrm{VIS}$ [mag]")
     ax.set_title("D2: GC $\\times$ background-galaxy alignments", fontsize=12)
     ax.grid(alpha=0.2)
-    ax.text(0.03, 0.72,
-            f"{len(gc_alignments)} alignments < 2.5\" from the\n"
-            "538 blind GC candidates (Part B),\n"
-            "extended (non-PSF-locus) companions only",
-            transform=ax.transAxes, ha="left", va="top", fontsize=8,
-            color="0.25")
     panel_label(ax, "c")
-    fig.suptitle("Blind strong-lens search with the pipeline's own methods "
-                 "(no confirmed-lens catalogue used for selection)",
+    fig.suptitle("Blind strong-lens search with the pipeline's own methods",
                  fontsize=13, y=0.97)
     fig.text(0.05, 0.015,
-             "D1 follows the close-pair lensing-config indicator of More et "
-             "al. 2016 (arXiv:1509.06540); D3 the arc-finding practice of "
-             "Gavazzi et al. 2014 (arXiv:1404.4409) and Jacobs et al. 2019\n"
-             "(arXiv:1902.07071); D2 the mas-scale star-cluster regime of He "
-             "et al. 2018 (arXiv:1707.01849). Flagship selections require the "
-             "lens and source to be visually separable in the VIS cutout.",
+             "Methods: close pairs, More+16 (arXiv:1509.06540); arcs, Gavazzi+14 "
+             "(arXiv:1404.4409); GC alignments, He+18 (arXiv:1707.01849).",
              fontsize=8, color="#555555")
     fig.savefig(run_dir / "07_lens_search_statistics.png", dpi=180)
     plt.close(fig)
@@ -2027,16 +2012,12 @@ def main(argv=None):
     ax.set_ylabel(r"$\theta_E$ [arcsec]")
     ax.set_title("Einstein radius vs lens mass \u2014 star clusters lens at mas "
                  "scale, galaxies at arcseconds", fontsize=13)
-    ax.legend(fontsize=9, framealpha=0.9, loc="lower right")
+    ax.legend(fontsize=9, frameon=False, loc="lower right")
     ax.grid(alpha=0.25, which="both", lw=0.4)
     fig.text(0.06, 0.012,
-             "Point-mass $\\theta_E = \\sqrt{(4GM/c^2)\\,D_{ls}/(D_l D_s)}$ with "
-             "proper comoving distances (angular-diameter distances are never "
-             "subtracted directly).\nMarkers with black edges are this "
-             "example's blind-search candidates (Part D, unconfirmed). He et "
-             "al. 2018 (arXiv:1707.01849): GC-scale perturbers rival CDM\n"
-             "subhaloes near galaxy rings. Also: O'Riordan+25 "
-             "(arXiv:2502.06505), Lines+26 (arXiv:2611.15883).",
+             "Point-mass $\\theta_E$ with proper comoving distances; black-edged "
+             "markers are this example's blind-search candidates (unconfirmed). "
+             "GC perturber rates: He+18 (arXiv:1707.01849).",
              fontsize=8, color="#555555")
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(run_dir / "08_lensing_regime.png", dpi=180)
@@ -2066,11 +2047,9 @@ def main(argv=None):
     ax.set_title(f"{len(qso_rows)} of {len(lenses)} A/B lenses have a\n"
                  "quasar-classified NISP spectrum", fontsize=11)
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    ax.legend(fontsize=8, frameon=False, loc="upper right")
     ax.text(0.03, 0.42,
-            f"$z>5$ tail: {int((z_qso > 5).sum())} objects\n"
-            "(the $z\\sim$3.4 spike is the SPE\n"
-            "MgII solution degeneracy, ex. 2)",
+            f"$z>5$ tail: {int((z_qso > 5).sum())} objects",
             transform=ax.transAxes, ha="left", va="top", fontsize=8,
             color="0.25")
     panel_label(ax, "a")
@@ -2098,7 +2077,7 @@ def main(argv=None):
     ax.set_title(f"modelled Einstein radii for the {len(th_vals)}\n"
                  "spectroscopically-cross-matched lenses", fontsize=11)
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8, framealpha=0.9, loc="upper left")
+    ax.legend(fontsize=8, frameon=False, loc="upper left")
     ax.margins(y=0.35)
     ax.set_yscale("log")
     panel_label(ax, "b")
@@ -2131,17 +2110,14 @@ def main(argv=None):
                  f"$z_\\mathrm{{spec}} < 1$ ({len(dz)} with modelled $\\theta_E$)",
                  fontsize=11)
     ax.grid(alpha=0.2)
-    ax.legend(fontsize=8, framealpha=0.9, loc="upper right")
+    ax.legend(fontsize=8, frameon=False, loc="upper right")
     panel_label(ax, "c")
-    fig.suptitle("Literature benchmark: the SLDE lens sample $\\times$ Euclid "
-                 "spectroscopy (context for the Part D blind search)",
-                 fontsize=13, y=0.97)
+    fig.suptitle("Literature benchmark: SLDE lens sample $\\times$ Euclid "
+                 "spectroscopy", fontsize=13, y=0.97)
     fig.text(0.05, 0.015,
-             "The showcases in Part D are found by this example's own methods, "
-             "not from this catalogue. SLDE: Walmsley et al. 2025 "
-             "(arXiv:2503.15324; Zenodo 15025832); predicted lensed-AGN counts: "
-             "Lines et al. 2026 (arXiv:2611.15883); first Euclid lens: O'Riordan "
-             "et al. 2025 (arXiv:2502.06505).",
+             "Part D showcases use our own methods, not this catalogue. SLDE: "
+             "Walmsley+25 (arXiv:2503.15324); counts: Lines+26 (arXiv:2611.15883); "
+             "first Euclid lens: O'Riordan+25 (arXiv:2502.06505).",
              fontsize=8, color="#555555")
     fig.savefig(run_dir / "09_lens_sample_statistics.png", dpi=180)
     plt.close(fig)
