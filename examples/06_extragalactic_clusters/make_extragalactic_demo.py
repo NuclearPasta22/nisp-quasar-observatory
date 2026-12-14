@@ -497,8 +497,18 @@ def lognormal_gclf(mag, m_to, sigma_m, amp):
     return amp * np.exp(-0.5 * ((mag - m_to) / sigma_m) ** 2)
 
 
-def fit_gclf(mag_centres, counts, counts_err, m_lo, m_hi):
-    """Weighted least-squares log-normal GCLF fit (bounded, with fallbacks)."""
+def fit_gclf(mag_centres, counts, counts_err, m_lo, m_hi, m_complete=None):
+    """Weighted least-squares log-normal GCLF fit (bounded, with fallbacks).
+
+    When the 50% completeness limit falls near/below the fitted turnover, the
+    free 3-parameter fit is degenerate (the turnover is hidden behind the
+    completeness roll-off).  The standard remedy in the GCLF literature is to
+    anchor the width to the near-universal sigma ~ 1.2 mag and fit only the
+    turnover and amplitude (e.g. Bassino+06 fix sigma=1.2 for Fornax fields;
+    Jordán+07/Villegas+10 find sigma = 1.1-1.4 mag for Virgo/Fornax ACSVCS
+    galaxies).  Pass m_complete (50% completeness magnitude) to enable that
+    anchored refit; the returned popt keeps the same (m_to, sigma, amp) shape.
+    """
     from scipy.optimize import curve_fit
     sel = (mag_centres >= m_lo) & (mag_centres <= m_hi) & (counts_err > 0)
     m, n, e = mag_centres[sel], counts[sel], counts_err[sel]
@@ -522,6 +532,24 @@ def fit_gclf(mag_centres, counts, counts_err, m_lo, m_hi):
         popt = np.array([m_to, sg, a])
         pcov = np.diag([0.15 ** 2, 0.2 ** 2, (max(a, 1) ** 0.5) ** 2])
     perr = np.sqrt(np.diag(pcov))
+
+    # completeness-hidden turnover -> anchored-width refit (Jordán+07 practice)
+    # The free fit is degenerate when the turnover hides behind the
+    # completeness roll-off (width and turnover trade off against the
+    # completeness correction); the anchored fit is the literature-standard
+    # resolution and is used as the primary result whenever it triggers.
+    if m_complete is not None and (popt[0] > m_complete - 0.3 or perr[0] > 0.3):
+        gclf_sig_fixed = lambda mag, mt, amp: lognormal_gclf(mag, mt, GCLF_SIGMA, amp)
+        try:
+            p2, pc2 = curve_fit(gclf_sig_fixed, m, n,
+                                p0=[popt[0], popt[2]], sigma=e,
+                                absolute_sigma=True,
+                                bounds=([20.0, 1.0], [27.0, np.inf]), maxfev=20000)
+            perr2 = np.sqrt(np.diag(pc2))
+            popt = np.array([p2[0], GCLF_SIGMA, p2[1]])
+            perr = np.array([perr2[0], 0.0, perr2[1]])
+        except RuntimeError:
+            pass
     return popt, perr
 
 
@@ -558,7 +586,7 @@ def theta_e_point_mass_z(mass_solar, z_l, z_s):
 def theta_e_sis_arcsec(sigma_kms, z_l, z_s):
     """SIS Einstein radius from velocity dispersion and lens/source redshifts."""
     chi_l, chi_s = cosmos_distances(z_l), cosmos_distances(z_s)
-    d_l, d_s = chi_l / (1.0 + z_l), chi_s / (1.0 + z_s)
+    d_s = chi_s / (1.0 + z_s)
     d_ls = (chi_s - chi_l) / (1.0 + z_s)
     c_km = 299792.458
     return 4.0 * math.pi * (sigma_kms / c_km) ** 2 * (d_ls / d_s) * 206264.806
@@ -764,7 +792,7 @@ def arc_search_field(fp, deflector=None):
     if fewer than 5 such stars exist in the small cutout, the VIS PSF prior
     (nearly round, e <~ 0.15-0.2; Cropper et al. 2024) is used instead.
     """
-    from scipy.ndimage import gaussian_filter, label as ndlabel
+    from scipy.ndimage import label as ndlabel
     data, hdr = read_cutout(fp)
     valid = np.isfinite(data) & (data != 0.0)
     if valid.mean() < 0.5:
@@ -1017,11 +1045,16 @@ def main(argv=None):
         bkg_exp = ctl_dens * area_gc                      # control counts per bin
         corr = (hist - bkg_exp) / np.maximum(comp_at, 1e-3)
         corr_err = np.sqrt(hist + bkg_exp ** 2) / np.maximum(comp_at, 1e-3)
-        popt, perr = fit_gclf(centres, corr, corr_err, GCLF_FIT_LO, GCLF_FIT_HI)
+        m50 = float(np.interp(0.5, comp[::-1], mag_grid[::-1]))
+        popt, perr = fit_gclf(centres, corr, corr_err, GCLF_FIT_LO, GCLF_FIT_HI,
+                              m_complete=m50)
         m_to, sig_m, amp = popt
+        anchored = perr[1] == 0.0
         log(f"    GCLF fit over {GCLF_FIT_LO}-{GCLF_FIT_HI} mag: "
             f"m_VIS(TO) = {m_to:.2f} +/- {perr[0]:.2f} (AB), "
-            f"sigma = {sig_m:.2f} +/- {perr[1]:.2f} mag")
+            + (f"sigma anchored at {sig_m:.2f} mag (Jordán+07: 1.1-1.4; turnover hidden "
+               f"behind the m50={m50:.2f} completeness roll-off)"
+               if anchored else f"sigma = {sig_m:.2f} +/- {perr[1]:.2f} mag"))
         expected_to = FORNAX_DM + MV_TO
         log(f"    expected from Jordán+07 M_V^TO=-7.4 and m-M={FORNAX_DM}: "
             f"m_TO ~ {expected_to:.2f} (+/- ~0.4 with colour/syst)")
@@ -1110,9 +1143,16 @@ def main(argv=None):
         summary["pairlens_sep"] = flagship_pair["sep_arcsec"]
         summary["pairlens_theta_e_sis220"] = pair_theta_e_sis
 
-    # --- D2: GC-as-lens alignments from the Part B blind catalogue ------ #
+    # --- D2: lensing statistics across the full blind GC sample ---------- #
+    # He+18 (arXiv:1707.01849) method: every blind GC candidate gets a mass and
+    # a point-mass theta_E, the GC x extended-source alignments are tested
+    # against a local-background chance null, and the perturber surface density
+    # at the Einstein radius is compared with the He+18 Virgo measurements.
     from astropy.wcs import WCS as _WCS
-    from astropy.coordinates import SkyCoord as _SkyCoord
+    gc_alignments = []
+    gc_lens = None
+    gc_sample = None                       # per-GC rows for the statistics figure
+    summary["n_gc_ext_alignments"] = 0
     if "ngc1399" in results and "ngc1404" in results:
         resB = results["ngc1399"]
         wcsB = _WCS(resB["hdr"])
@@ -1123,9 +1163,49 @@ def main(argv=None):
         # extended = concentration above the PSF locus (galaxy-like)
         gc_idx = np.nonzero(is_gc)[0]
         ext_idx = np.nonzero(is_ext)[0]
+
+        # per-GC lensing catalogue: mass + point-mass theta_E for EVERY
+        # candidate in both blind fields (the sample, not a single showcase)
+        gc_sample = []
+        for name_ in ("ngc1399", "ngc1404"):
+            r_ = results[name_]
+            wcs_ = _WCS(r_["hdr"])
+            rad_ = np.hypot(r_["cat"][gc_sel[name_], 0] - r_["cx"],
+                            r_["cat"][gc_sel[name_], 1] - r_["cy"]) * r_["pix"]
+            for i_ in np.nonzero(gc_sel[name_])[0][rad_ < r_["r_safe"]]:
+                x_, y_ = r_["cat"][i_, :2]
+                ra_, dec_ = (float(v) for v in wcs_.wcs_pix2world(x_, y_, 0))
+                mv_ = float(r_["mags"][i_]) - FORNAX_DM
+                m_ = MEAN_GC_MASS * 10 ** (-0.4 * (mv_ - MV_TO))
+                gc_sample.append(dict(ra=ra_, dec=dec_, m_vis=float(r_["mags"][i_]),
+                                      mv=mv_, mass=m_,
+                                      theta_e=theta_e_point_mass_z(m_, z_l_fornax, z_s_fornax),
+                                      host=name_))
+        with open(run_dir / "gc_lensing_catalogue.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["ra_deg", "dec_deg", "vis_ab_mag", "M_V", "mass_msun",
+                        "theta_e_arcsec_zs1", "host_field"])
+            for g_ in gc_sample:
+                w.writerow([f"{g_['ra']:.6f}", f"{g_['dec']:.6f}", f"{g_['m_vis']:.2f}",
+                            f"{g_['mv']:+.2f}", f"{g_['mass']:.2e}",
+                            f"{g_['theta_e']:.5f}", g_["host"]])
+        gm_ = np.array([g_["mass"] for g_ in gc_sample])
+        gt_ = np.array([g_["theta_e"] for g_ in gc_sample])
+        summary["n_gc_lensing_sample"] = len(gc_sample)
+        summary["gc_theta_e_max"] = float(gt_.max()) if len(gc_sample) else None
+        summary["gc_theta_e_mean"] = float(gt_.mean()) if len(gc_sample) else None
+        log(f"  D2: per-GC lensing catalogue for {len(gc_sample)} blind GC candidates "
+            f"(both fields) -> gc_lensing_catalogue.csv")
+        log(f"      mass {gm_.min():.1e}-{gm_.max():.1e} Msun (median "
+            f"{np.median(gm_):.1e}); point-mass theta_E (z_s={z_s_fornax:.1f}) "
+            f"{gt_.min() * 1000:.1f}-{gt_.max() * 1000:.1f} mas -- ALL far below the "
+            f"~180 mas VIS PSF (He+18: GC lenses are a VLBI-scale effect)")
+        log(f"      {int(np.sum(gm_ > 1e6))}/{len(gc_sample)} candidates more massive "
+            f"than 1e6 Msun")
+
+        # GC x extended-source alignments within the methodological window
         gc_world = wcsB.pixel_to_world(catB[gc_idx, 0], catB[gc_idx, 1])
         ext_world = wcsB.pixel_to_world(catB[ext_idx, 0], catB[ext_idx, 1])
-        gc_alignments = []
         for i, cw in zip(gc_idx, gc_world):
             d = ext_world.separation(cw).arcsec
             for j, dd in zip(ext_idx, d):
@@ -1133,44 +1213,107 @@ def main(argv=None):
                     gc_alignments.append(dict(gc_mag=float(magsB[i]), ext_mag=float(magsB[j]),
                                               sep=round(float(dd), 2), idx_gc=i, idx_ext=j))
         gc_alignments.sort(key=lambda a: (a["gc_mag"], a["sep"]))
-        log(f"  D2: {len(gc_alignments)} GC x extended-source alignments < "
-            f"{GC_EXT_SEP_HI}\" from the {len(gc_idx)} blind GC candidates")
         summary["n_gc_ext_alignments"] = len(gc_alignments)
+        log(f"  D2: {len(gc_alignments)} GC x extended-source alignments in "
+            f"{GC_EXT_SEP_LO}\"-{GC_EXT_SEP_HI}\" from the {len(gc_idx)} NGC 1399 "
+            f"GC candidates")
+
+        # chance null from the LOCAL background: count extended sources in a
+        # 2-10" annulus around each GC (a global density would miss the
+        # galaxy-centred clustering of the ext population)
+        ext_xy = catB[ext_idx, :2].astype(float)
+        n_exp = 0.0
+        for gi in gc_idx:
+            gx_, gy_ = catB[gi, 0], catB[gi, 1]
+            d_ = np.hypot(ext_xy[:, 0] - gx_, ext_xy[:, 1] - gy_) * resB["pix"]
+            ring = (d_ > GC_EXT_SEP_HI) & (d_ < 10.0)
+            area_ring = math.pi * (10.0 ** 2 - GC_EXT_SEP_HI ** 2)
+            if ring.sum() and area_ring > 0:
+                n_exp += (ring.sum() / area_ring) * math.pi * \
+                    (GC_EXT_SEP_HI ** 2 - GC_EXT_SEP_LO ** 2)
+        n_exp = float(n_exp)
+        # PRIMARY chance null: position-angle randomisation. Rotating each GC
+        # position about the cluster centre by a random angle preserves both
+        # radial profiles (GC system and field population) and therefore
+        # accounts for the inward surface-density gradient that makes the
+        # annulus estimator (above) a lower bound on the chance rate.
+        rng_ = np.random.default_rng(20774)          # deterministic null
+        cx_, cy_ = resB["cx"], resB["cy"]
+        gxy_ = catB[gc_idx, :2].astype(float)
+        exy_ = catB[ext_idx, :2].astype(float)
+        rg_ = np.hypot(gxy_[:, 0] - cx_, gxy_[:, 1] - cy_)
+        pg_ = np.arctan2(gxy_[:, 1] - cy_, gxy_[:, 0] - cx_)
+        n_null = np.empty(200)
+        h_, w_ = resB["valid"].shape
+        for k_ in range(len(n_null)):
+            pa_ = pg_ + rng_.uniform(0.0, 2.0 * np.pi, size=len(pg_))
+            gx_ = cx_ + rg_ * np.cos(pa_)
+            gy_ = cy_ + rg_ * np.sin(pa_)
+            # coverage weighting: rotated GCs that land outside the validated
+            # area are dropped and the pair count rescaled to the full sample
+            xi_ = np.clip(np.round(gx_).astype(int), 0, w_ - 1)
+            yi_ = np.clip(np.round(gy_).astype(int), 0, h_ - 1)
+            keep_ = resB["valid"][yi_, xi_]
+            dd_ = np.hypot(gx_[keep_][:, None] - exy_[None, :, 0],
+                           gy_[keep_][:, None] - exy_[None, :, 1]) * resB["pix"]
+            n_pairs_ = int(np.sum((dd_ > GC_EXT_SEP_LO) & (dd_ < GC_EXT_SEP_HI)))
+            # rescale to the full sample size (kept / total)
+            n_null[k_] = n_pairs_ * (len(gx_) / max(int(keep_.sum()), 1))
+        null_mean, null_std = float(n_null.mean()), float(n_null.std(ddof=1))
+        p_rot = float((np.sum(n_null >= len(gc_alignments)) + 1) / (len(n_null) + 1))
+        # expected number of alignments actually produced by lensing:
+        # per GC the lensing cross-section is pi*theta_E^2 (mas^2 scale)
+        xsec_l = float(np.sum(math.pi * gt_ ** 2))          # arcsec^2, whole sample
+        dens_ext = len(ext_idx) / (math.pi * resB["r_safe"] ** 2)
+        n_lens_exp = xsec_l * dens_ext
+        summary["gc_align_obs"] = len(gc_alignments)
+        summary["gc_align_chance_exp"] = n_exp              # annulus cross-check
+        summary["gc_align_null_mean"] = null_mean
+        summary["gc_align_null_std"] = null_std
+        summary["gc_align_p_rot"] = p_rot
+        summary["gc_align_lensing_exp"] = float(n_lens_exp)
+        log(f"      chance null (PA randomisation, 200 draws): "
+            f"{null_mean:.1f} +/- {null_std:.1f} expected vs "
+            f"{len(gc_alignments)} observed (p = {p_rot:.3f})")
+        log(f"      annulus cross-check (local 2-10\" density, gradient-free): "
+            f"{n_exp:.1f} expected")
+        log(f"      alignments actually expected from lensing: {n_lens_exp:.1e} -- "
+            f"chance superpositions outnumber lensing events by ~"
+            f"{math.pi * GC_EXT_SEP_HI ** 2 / max(np.mean(math.pi * gt_ ** 2), 1e-12):.0f}x "
+            f"at VIS resolution (the excess over chance, if significant, is "
+            f"physical GC clustering with galaxy light/substructure -- still "
+            f"~10^4x above the lensing expectation)")
+
+        # flagship of the alignment list (kept for the statistics figure and
+        # the comparison table; no VIS cutout is fetched for it)
         gca = gc_alignments[0] if gc_alignments else None
-        gc_lens = None
         if gca is not None:
             gx_, gy_ = catB[gca["idx_gc"], :2]
             gc_ra, gc_dec = (float(v) for v in wcsB.wcs_pix2world(gx_, gy_, 0))
-            # mass from the VIS magnitude: M_V,TO = -7.4 ~ MEAN_GC_MASS; L ~ 10^(-0.4 M)
             mv = gca["gc_mag"] - FORNAX_DM
             gc_mass = MEAN_GC_MASS * 10 ** (-0.4 * (mv - MV_TO))
             gc_theta_e = theta_e_point_mass_z(gc_mass, z_l_fornax, z_s_fornax)
             gc_lens = dict(gc_mag=gca["gc_mag"], ext_mag=gca["ext_mag"], sep=gca["sep"],
                            ra=gc_ra, dec=gc_dec, mv=mv, mass=gc_mass, theta_e=gc_theta_e,
                            iau=wb.iau_style_designation(gc_ra, gc_dec))
-            log(f"      flagship: GC m={gca['gc_mag']:.2f} (M_V={mv:+.2f}, "
-                f"M~{gc_mass:.1e} Msun, {gc_lens['iau']}) with an extended "
-                f"m={gca['ext_mag']:.2f} source at {gca['sep']:.2f}\"")
-            log(f"      point-mass theta_E = {gc_theta_e:.3f}\" (He+18: GCs lens at "
-                f"mas scale -- the alignment is a *candidate*, the ring is far below "
-                f"the 0.18\" VIS PSF)")
-            get_vis_cutout("gclens", gc_ra, gc_dec, 30.0)
             summary["gclens_mass"] = gc_mass
             summary["gclens_theta_e"] = gc_theta_e
-            with open(run_dir / "lens_search_gc_alignments.csv", "w", newline="") as fh:
-                w = csv.writer(fh)
-                w.writerow(["gc_vis_mag", "ext_source_vis_mag", "separation_arcsec",
-                            "gc_ra_deg", "gc_dec_deg"])
-                for a in gc_alignments[:50]:
-                    x_, y_ = catB[a["idx_gc"], :2]
-                    ra_, dec_ = (float(v) for v in wcsB.wcs_pix2world(x_, y_, 0))
-                    w.writerow([f"{a['gc_mag']:.2f}", f"{a['ext_mag']:.2f}", f"{a['sep']:.2f}",
-                                f"{ra_:.6f}", f"{dec_:.6f}"])
+        with open(run_dir / "lens_search_gc_alignments.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["gc_vis_mag", "ext_source_vis_mag", "separation_arcsec",
+                        "gc_ra_deg", "gc_dec_deg"])
+            for a in gc_alignments[:50]:
+                x_, y_ = catB[a["idx_gc"], :2]
+                ra_, dec_ = (float(v) for v in wcsB.wcs_pix2world(x_, y_, 0))
+                w.writerow([f"{a['gc_mag']:.2f}", f"{a['ext_mag']:.2f}", f"{a['sep']:.2f}",
+                            f"{ra_:.6f}", f"{dec_:.6f}"])
 
     else:
         log("  WARNING: D2 skipped (Part B imaging unavailable)")
         gc_alignments = []
         gc_lens = None
+        gc_sample = None
+
     # --- D3: massive-galaxy arc search ----------------------------------- #
     # deflectors: brightest galaxies from the cached D1 catalogue, 0.2<z<0.6
     gal_rows = _dedupe_spe(_tap_cached("", run_dir / "_cache" / "search_gal_0p2_1p0_m21p5.csv",
@@ -1227,7 +1370,7 @@ def main(argv=None):
         # SIS velocity dispersion implied if the blob radius ~ theta_E
         z_l_, z_s_ = d["z"], 1.5
         chi_l, chi_s = cosmos_distances(z_l_), cosmos_distances(z_s_)
-        d_l, d_s = chi_l / (1 + z_l_), chi_s / (1 + z_s_)
+        d_s = chi_s / (1 + z_s_)
         d_ls = (chi_s - chi_l) / (1 + z_s_)
         sig_imp = 299792.458 * math.sqrt(c["r_arcsec"] / (4 * math.pi * 206264.806) * d_s / d_ls)
         arc_showcase = dict(deflector=d, cand=c, sigma_implied=sig_imp,
@@ -1252,7 +1395,6 @@ def main(argv=None):
             sub_a = np.where(valid_a, data_a - med_a, 0.0)
             bkg_a = block_map(sub_a, block=64, method="median", valid=valid_a)
             resid_a = np.where(valid_a, sub_a - bkg_a, 0.0)
-            noise_a = local_noise_map(sub_a, valid=valid_a)
             dres_a = azimuthal_residual(resid_a, valid_a, r["deflector"]["x"],
                                         r["deflector"]["y"], ARC_ANN_HI + 2.5,
                                         abs(hdr_a["CD1_1"]) * 3600.0)
@@ -1408,19 +1550,149 @@ def main(argv=None):
                 w.writerow([int(x), int(y), f"{r:.1f}", f"{f_:.1f}",
                             f"{res['mags'][i]:.3f}", f"{c_:.3f}"])
 
-    # --- Figure 03: the GC-as-lens alignment, unobstructed --------------- #
-    if gc_lens is not None:
-        fgclens = get_vis_cutout("gclens", gc_lens["ra"], gc_lens["dec"], 30.0)
-        if fgclens is not None:
-            qc_showcase_cutout(fgclens, gc_lens["ra"], gc_lens["dec"], "gclens (fig 03)")
-            wb.render_image_cutout(fgclens, gc_lens["ra"], gc_lens["dec"],
-                               run_dir / "03_gclens_vis.png",
-                               f"GC-lens candidate {gc_lens['iau']} \u2014 "
-                               f"m_VIS={gc_lens['gc_mag']:.2f} GC (M_V={gc_lens['mv']:+.2f}, "
-                               f"~{gc_lens['mass']:.1e} M\u2609) + extended m={gc_lens['ext_mag']:.2f} "
-                               f"source {gc_lens['sep']:.2f}\" away",
-                               mark_target=False, stretch="mtf")
+    # --- Figure 03: GC lensing statistics (the whole blind sample) ------- #
+    # Cosmological-GC-paper panels (cf. Dirsch+03 GCLF/profiling, Jordán+07,
+    # He+18 perturber statistics) -- computed from the Part B photometry and
+    # literature anchors, no archive imaging needed.
+    if gc_sample is not None and len(gc_sample) > 10:
+        gm = np.array([g["mass"] for g in gc_sample])
+        gt = np.array([g["theta_e"] for g in gc_sample])
+        gmags = np.array([g["m_vis"] for g in gc_sample])
+        fig = plt.figure(figsize=(17.5, 12.4))
+        gs = fig.add_gridspec(2, 2, width_ratios=[1.0, 1.0], height_ratios=[1.0, 1.0],
+                              wspace=0.24, hspace=0.30,
+                              left=0.06, right=0.945, top=0.885, bottom=0.115)
+        axa, axb = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
+        axc, axd = fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[1, 1])
+        fig.suptitle("Lensing by the blind globular-cluster sample: "
+                     "every candidate as a point-mass lens", fontsize=13, y=0.965)
 
+        # (a) GC mass function dN/dlogM (raw counts; the mass scale comes from
+        # the GCLF calibration.  The completeness roll-off is marked: only the
+        # massive tail is fully sampled, the fainter bins are lower limits.)
+        bins_m = np.logspace(4.3, 6.8, 13)
+        hist_m, edges_m = np.histogram(gm, bins=bins_m)
+        cent_m = 0.5 * (edges_m[:-1] + edges_m[1:])
+        m50_ = float(np.interp(0.5, comp[::-1], mag_grid[::-1]))
+        width_m = np.diff(edges_m)
+        dn = hist_m / width_m
+        dn_err = np.sqrt(hist_m) / width_m
+        okm = hist_m > 0
+        axa.errorbar(cent_m[okm], dn[okm], yerr=dn_err[okm], fmt="o", color=C_DATA,
+                     ms=5, elinewidth=1.1, capsize=2, zorder=3,
+                     label="blind DR1 VIS sample (both fields)")
+        axa.axvline(10 ** (0.4 * (m50_ - (FORNAX_DM + MV_TO))) * MEAN_GC_MASS,
+                    color=C_ACC, ls=":", lw=1.4,
+                    label=f"50% completeness (m_VIS={m50_:.2f}) -- "
+                          "fainter bins are lower limits")
+        axa.axvline(MEAN_GC_MASS, color=C_LIT, ls="--", lw=1.2,
+                    label=r"classic mean GC mass $2{-}3\times10^5$ M$_\odot$ "
+                          "(Harris 1991; McLaughlin & van der Marel 2005)")
+        axa.set_xscale("log"); axa.set_yscale("log")
+        axa.set_xlim(0.6 * bins_m[0], 1.6 * bins_m[-1])
+        axa.set_ylim(0.4 * float(np.nanmin(dn[okm])),
+                     2.4 * max(float(np.nanmax(dn[okm])), float(np.nanmax(dn_err[okm]))))
+        axa.set_xlabel(r"GC mass [M$_\odot$]")
+        axa.set_ylabel(r"dN/dlogM [M$_\odot^{-1}$]")
+        axa.set_title("Mass function of the blind GC sample", fontsize=12)
+        axa.legend(fontsize=8.5, loc="lower left")
+        panel_label(axa, "a")
+
+        # (b) theta_E vs mass for every GC: all mas-scale
+        mm = np.logspace(4.3, 6.9, 200)
+        axb.plot(mm, [theta_e_point_mass_z(m_, z_l_fornax, z_s_fornax) for m_ in mm],
+                 "-", color=C_MODEL, lw=1.3,
+                 label=f"point mass, $z_l$={z_l_fornax:.4f}, $z_s$={z_s_fornax:.1f}")
+        axb.plot(gm, gt, "o", color=C_DATA, ms=3.5, alpha=0.55, zorder=2,
+                 label=f"{len(gc_sample)} blind GC candidates")
+        axb.axhline(0.18, color=C_ACC, ls=":", lw=1.3,
+                    label="VIS PSF FWHM ~ 0.18\"")
+        axb.set_xscale("log"); axb.set_yscale("log")
+        axb.set_xlim(0.6 * mm[0], 1.6 * mm[-1])
+        axb.set_ylim(2e-4, 2e-1)
+        axb.set_xlabel(r"GC mass [M$_\odot$]")
+        axb.set_ylabel(r"$\theta_E$ [$''$]")
+        axb.set_title(r"Every GC is a mas-scale lens ($\theta_E \ll$ PSF)", fontsize=12)
+        axb.legend(fontsize=8.5, loc="lower right")
+        panel_label(axb, "b")
+
+        # (c) chance-alignment null for the GC x source pairs
+        n_obs = summary.get("gc_align_obs", len(gc_alignments))
+        n_ch = summary.get("gc_align_null_mean", summary.get("gc_align_chance_exp", float("nan")))
+        s_ch = summary.get("gc_align_null_std", 0.0)
+        n_le = summary.get("gc_align_lensing_exp", float("nan"))
+        p_ch = summary.get("gc_align_p_rot", float("nan"))
+        vals = [n_obs, n_ch, max(n_le, 1e-4)]
+        bar_labels = [f"observed pairs\n({n_obs:.0f})",
+                      f"chance null\n(PA randomisation:\n{n_ch:.1f} $\\pm$ {s_ch:.1f})",
+                      f"expected from lensing\n({n_le:.1e})"]
+        bars = axc.bar(range(3), vals, width=0.62,
+                       color=[C_DATA, C_GREY, C_LIT],
+                       zorder=3)
+        axc.errorbar([1], [n_ch], yerr=[2 * s_ch], fmt="none", ecolor="#212121",
+                     elinewidth=1.2, capsize=4, zorder=4)
+        axc.set_yscale("log")
+        axc.set_ylim(2e-5, 6 * max(vals))
+        axc.set_xticks(range(3))
+        axc.set_xticklabels(bar_labels, fontsize=9)
+        for b_, v_ in zip(bars, vals):
+            axc.text(b_.get_x() + b_.get_width() / 2, v_ * 1.35, f"{v_:g}",
+                     ha="center", fontsize=9, color="#212121")
+        axc.set_ylabel("GC $\\times$ source pairs within 0.3$''$--2.5$''$")
+        verdict = ("consistent with chance coincidences" if not (p_ch == p_ch) or p_ch > 0.01
+                   else "excess = physical GC clustering ($\\sim$10$^4$x lensing)")
+        axc.set_title(f"Alignment test: {verdict} (p = {p_ch:.2f})",
+                      fontsize=12)
+        panel_label(axc, "c")
+
+        # (d) the redshift bridge to the repo's quasar cosmology (examples/04)
+        zl_grid = np.linspace(0.005, 1.2, 200)
+        th_gc_z = [theta_e_point_mass_z(1e6, zl_, 1.5) for zl_ in zl_grid]
+        axd.plot(zl_grid, np.array(th_gc_z) * 1000.0, "-", color="#212121", lw=1.4,
+                 label=r"$10^6$ M$_\odot$ compact lens, $z_s=1.5$")
+        # DR1 quasar candidate redshift distribution (example 4 cosmology demo)
+        qcos = HERE.parent / "04_snr_survey" / "quasar_cosmology_counts.csv"
+        if qcos.exists():
+            with open(qcos) as fh_:
+                qrows = [r for r in csv.DictReader(fh_)]
+            qz = np.array([float(r["z_mid"]) for r in qrows])
+            qn = np.array([float(r["dN/dz_per_deg2"]) for r in qrows])
+            axd2 = axd.twinx()
+            axd2.fill_between(qz, 0, qn, color=C_LIT, alpha=0.16, zorder=1)
+            axd2.set_ylabel("DR1 quasar candidates /deg$^2$/dz", fontsize=9,
+                            color=C_LIT)
+            axd2.tick_params(axis="y", labelcolor=C_LIT)
+            axd2.set_ylim(0, 1.35 * qn.max())
+        axd.axhline(1.87, color=C_DATA, ls="--", lw=1.3,
+                    label="quasar halo $\\theta_E$ ~ 1.9$''$ (repo D1 flagship)")
+        axd.axvline(z_l_fornax, color=C_ACC, ls=":", lw=1.3,
+                    label=f"Fornax $z$={z_l_fornax:.4f}")
+        axd.set_yscale("log")
+        axd.set_xlim(0, 1.2)
+        axd.set_ylim(3e-3, 30)
+        axd.set_xlabel("lens redshift $z_l$")
+        axd.set_ylabel(r"$\theta_E$ [mas]")
+        axd.set_title("Why GC lenses stay mas-scale at any plausible $z_l$",
+                      fontsize=12)
+        axd.legend(fontsize=8.5, loc="upper left")
+        panel_label(axd, "d")
+
+        footnote(fig, "GC masses from m_VIS via the GCLF calibration "
+                      "(M$_V^{TO}$=-7.4 $\\equiv$ 3e5 M$_\\odot$); point-mass "
+                      "$\\theta_E$(a). Chance null from the local extended-source "
+                      "density. Perturber rates: He+18 arXiv:1707.01849 "
+                      "(Virgo GCs $\\gtrsim10^6$ M$_\\odot$: 1.5-9 arcsec$^{-2}$ near "
+                      "$\\theta_E$, comparable to all DM subhaloes). GCLF width "
+                      "anchored to Jordán+07/Villegas+10 (arXiv:1004.2883).",
+                 y=0.012)
+        fig.savefig(run_dir / "03_gc_lensing_statistics.png", dpi=180)
+        plt.close(fig)
+        summary["figures_note_03"] = "statistical GC lensing figure (no VIS cutout)"
+
+    else:
+        log("  WARNING: skipping figure 03 (blind GC photometry unavailable)")
+
+    # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
     # --- Figure 04: the galaxy-quasar close pair, unobstructed ------------ #
     if fp_pair is not None:
         wb.render_image_cutout(fp_pair, flagship_pair["gal_ra"], flagship_pair["gal_dec"],
@@ -1508,7 +1780,6 @@ def main(argv=None):
             arc_showcase = None              # skip the whole figure cleanly
     if arc_showcase is not None and farc is not None:
         data_g, hdr_g = read_cutout(farc)
-        fin_g = np.isfinite(data_g)
         dres_g = np.load(run_dir / "_cache" / "arcshow_residual.npy")
         pix_g = abs(hdr_g["CD1_1"]) * 3600.0
         fig, (axl, axr) = plt.subplots(1, 2, figsize=(15.5, 7.6))

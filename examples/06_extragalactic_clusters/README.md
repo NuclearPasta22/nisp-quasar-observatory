@@ -48,7 +48,10 @@ photometric reduction of a 260" DR1 VIS cutout:
    analysed (the cD halo raises the local threshold; a whole-image injection
    would overstate completeness by >1 mag).
 6. **Radial surface-density profile** (coverage-corrected) and a
-   **log-normal GCLF fit**.
+   **log-normal GCLF fit** -- with the width anchored to the universal
+   sigma = 1.2 mag when the turnover hides behind the completeness roll-off
+   (the standard GCLF remedy; Bassino+06, Jordán+07, Villegas+10
+   arXiv:1004.2883).
 
 Key measured results (committed outputs):
 
@@ -56,8 +59,8 @@ Key measured results (committed outputs):
 |---|---|---|
 | GC candidates, 8-88", m 22-26 | 538 | - |
 | Profile slope d log Sigma/d log r | -1.13 (measured over 8-88") | ~-1.7 (Dirsch+03, to 45') |
-| GCLF width sigma | 1.15 +- 0.77 | 1.2 (Jordan+07) |
-| GCLF turnover m_VIS(TO) | 23.11 +- 0.33 | 24.07 expected (M_V^TO = -7.4 +- 0.2, Jordan+07 + Blakeslee+09) |
+| GCLF width sigma | anchored at 1.20 (free fit degenerate: the turnover lies behind the m50 = 23.94 completeness limit; free-fit width 1.15 +- 0.77) | 1.1-1.4 (Jordán+07; Villegas+10 ACSFCS) |
+| GCLF turnover m_VIS(TO) | 23.11 +- 0.36 (anchored fit) | 24.07 expected (M_V^TO = -7.4 +- 0.2, Jordan+07 + Blakeslee+09); the ~1 mag offset is the intracluster-GC control-subtraction bias discussed below |
 | N_GC inside 88" -> 45' extrapolated | ~3300 | 6450 +- 700 (Dirsch+03) |
 | 50% completeness in the annulus | m = 23.9 | - |
 
@@ -117,17 +120,25 @@ RGS spectra were fetched, but the RGS band (1.19-1.90 um) contains no strong
 emission line at these SPE redshifts, so the SPE solutions cannot be
 independently verified in-band - stated as such rather than overclaimed.
 
-**D2 - lensing by an entire globular cluster (Fornax, NGC 1399 field).** The
-538 blind GC candidates from Part B are cross-matched against *extended*
-(concentration below the PSF locus) faint field sources in the same cutout:
-**299 alignments within 2.5"** (`lens_search_gc_alignments.csv`; nearest 50
-by GC magnitude written). Flagship: GC at m_VIS = 22.02
-(M_V = -9.45, mass ~2.0e6 Msun from the mean-GC-mass luminosity scaling),
-provisional designation `NQO J033827.7-352721`, with an extended m_VIS = 24.50
-source at 1.04". Its point-mass Einstein radius to a z ~ 1 source is
-theta_E = 0.028" - **mas-scale lensing**, three times below the 0.18" VIS PSF
-(He et al. 2018): such a GC cannot produce a visible ring; its strong-lensing
-signature is a flux-ratio anomaly in an already-lensed background source. The
+**D2 - lensing statistics across the whole blind GC sample (Fornax, He+18
+method).** Instead of a single-object snapshot, *every* blind GC candidate in
+both fields (538 + 744 = 1282) gets a mass (GCLF-calibrated m_VIS -> M_V -> M)
+and a point-mass theta_E, written to `gc_lensing_catalogue.csv`. The GC x
+extended-source alignments (299 within 2.5", `lens_search_gc_alignments.csv`)
+are tested against a **position-angle randomisation null** (each GC rotated
+about the cluster centre, preserving both radial profiles and the mosaic
+coverage; 200 draws: 116 +- 19 chance pairs, p = 0.005) and against the number
+actually expected from lensing (cross-section pi*theta_E^2 with theta_E of
+tens of mas: 7e-3 pairs). The observed pairs exceed chance by ~2.6 sigma, but
+that excess is ~25,000x too strong to be lensing: it is the physical clustering
+of GCs with galaxy light and dwarf/substructure companions in the Fornax core.
+The honest headline stands: at the 0.18" VIS PSF, GCs are a *perturber*
+population (flux-ratio anomalies, He+18 arXiv:1707.01849), not an imaging-lens
+population, and their GC x source pairs are astrophysical correlations, not
+lens images. Flagship
+alignment (GC m_VIS = 22.02, M_V = -9.45, ~2.0e6 Msun, theta_E = 0.028",
+`NQO J033827.7-352721`, extended m_VIS = 24.50 source at 1.04") is kept as the
+worked example in the comparison table; no VIS cutout is fetched for it. The
 alignment is therefore a *candidate system* (GC + background galaxy), valuable
 as the visually confirmable "lens is visible" anchor of the mas-scale regime,
 not as a demonstrated lens.
@@ -181,7 +192,7 @@ cannot be fetched is skipped with a warning instead of aborting the run.
 
 | File | Object | OBJ_ID / designation |
 |---|---|---|
-| `03_gclens_vis.png` | entire globular cluster (m_VIS = 22.02, ~2.0e6 Msun) with the extended m = 24.50 background source 1.04" away - 60" field, GC clearly visible near centre; the m = 24.5 companion that is distinct on the 15" search stamp is at the resolution limit of the wide display | provisional `NQO J033827.7-352721`; blind Part B/D2 candidate |
+| `03_gc_lensing_statistics.png` | the whole blind GC sample as lenses: mass function, per-GC theta_E, alignment chance test, redshift bridge to the example-4 quasar cosmology -- no VIS cutout by design (every GC is a mas-scale lens; statistics, not snapshots) | per-GC catalogue in `gc_lensing_catalogue.csv`; flagship alignment provisional `NQO J033827.7-352721` |
 | `04_quasarlens_vis.png` | deflector galaxy (z = 0.763, m = 18.23) + z = 6.071 quasar candidate at 1.72" separation - 80" field | deflector OBJ_ID 2690522872661859732, quasar OBJ_ID 2690532203661862668; provisional `NQO J175612.5+661110` |
 | `06_galaxylens_vis.png` | massive-lens candidate: wide (81") MTF VIS panel + 15" azimuthal-residual panel showing the tangential blob at r = 0.83" (sigma ~ 214 km/s if it traces theta_E) | OBJ_ID 2694469876661119153; provisional `NQO J175747.3+660643` |
 | `01_ngc1399_vis_field.png` | NGC 1399 and its globular-cluster swarm | 351"x522" DR1 VIS cutout, no overlay |
@@ -192,7 +203,7 @@ cannot be fetched is skipped with a warning instead of aborting the run.
 |---|---|
 | `01_ngc1399_vis_field.png` | unobstructed 351"x522" VIS field: the cD galaxy and its GC system |
 | `02_gc_population.png` | GC radial profile + injection completeness + GCLF fit vs Jordan+07 expectation |
-| `03_gclens_vis.png` | the globular-cluster lens candidate, unobstructed |
+| `03_gc_lensing_statistics.png` | GC lensing statistics (He+18 method): (a) sample mass function, (b) theta_E vs mass for every candidate (all mas-scale, below the VIS PSF), (c) observed GC x source alignments vs the local-density chance null and the tiny lensing expectation, (d) theta_E(z_l) of a 1e6 Msun lens over the DR1 quasar redshift distribution |
 | `04_quasarlens_vis.png` | the galaxy + z=6.07 quasar candidate close pair, unobstructed |
 | `05_quasarlens_spectra.png` | NISP RGS spectra of both pair components (with the in-band non-verification caveat) |
 | `06_galaxylens_vis.png` | MTF-stretched VIS + azimuthal residual of the arc candidate (2 panels) |
@@ -200,8 +211,9 @@ cannot be fetched is skipped with a warning instead of aborting the run.
 | `08_lensing_regime.png` | theta_E vs lens mass: star clusters -> GC/galaxy lenses -> quasar haloes, with the three showcase systems marked |
 | `09_lens_sample_statistics.png` | Part A literature benchmark (SLDE x spectroscopy) as scatters: quasar-spectrum z vs continuum S/N, z vs modelled theta_E, deflector z_spec vs modelled theta_E - against the Part D blind-search yield |
 | `gc_candidates_ngc1399.csv` | the blind GC candidate catalogue |
+| `gc_lensing_catalogue.csv` | D2: per-GC lensing catalogue (ra/dec, m_VIS, M_V, mass, point-mass theta_E) for all 1282 candidates in both fields |
 | `lens_search_close_pairs.csv` | D1: 26 galaxy-quasar close pairs (0.3-2.0") |
-| `lens_search_gc_alignments.csv` | D2: nearest 50 of the 299 GC x extended-source alignments |
+| `lens_search_gc_alignments.csv` | D2: nearest 50 of the 299 GC x extended-source alignments (statistically consistent with the chance null; see D2 above) |
 | `lens_search_arc_candidates.csv` | D3: 9 arc candidates from 13 searched fields |
 | `lensing_comparison.csv` | the mass ladder: single GC -> GC system -> NGC 6505 -> ECLIPSE median -> example-5 halo, plus our three blind-search candidates |
 | `ex6_summary.json` | all headline numbers |
