@@ -33,5 +33,20 @@
   "sigma_pix": 0.0026712867613338342,
   "sigma_beam": 0.0011090556053685986,
   "beam_gain": 2.4086139129570716
+ },
+ "compound_survey": {
+  "n_QL_pairs": 815,
+  "n_QGL_lenscut_pairs": 26,
+  "n_GCL_alignments": 50,
+  "n_fornax_qso_candidates": 1417,
+  "n_GCQL_observed": 2,
+  "GCQL_closest_sep_arcsec": 3.593,
+  "GCQL_null": {
+   "observed": 2,
+   "null_mean": 1.424,
+   "null_std": 1.1731257392112748,
+   "p_value": 0.40718562874251496,
+   "null_max": 6
+  }
  }
 }

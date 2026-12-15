@@ -60,6 +60,26 @@ confirmed-lens catalogue is used):
    Euclid detectors see Jimenez Munoz et al. 2021, arXiv:2104.12752), so the
    map is a detection/QC product, not a photometric uncertainty.
 
+## Part 2: the wide compound survey (five lens-system classes)
+
+Example 6's blind searches define five compound lens systems, and each gets
+its own SNR(z) study in the example-4 panel treatment (scatter + binned
+median + 16-84% bands, figure `compound_classes_snr.png`):
+
+| # | class | population | SNR(z) observable | headline |
+|---|---|---|---|---|
+| 1 | **Q+L** quasar + lens | 841 galaxy-quasar pairs < 5" | source-quasar SPE S/N vs $z_s$ | S/N declines with $z_s$; the lens cut concentrates the geometrically consistent pairs |
+| 2 | **GC+L** GC + lens | 50 committed GC x extended-source alignments (299 in the run) | photometric lensing S/N vs $z_l$ | flat in $z_l$ by construction ($D_{ls}/D_l$ frozen at Fornax) |
+| 3 | **GC+Q+L** GC + quasar + lens | **1,417 SPE quasar candidates (wide tables, z > 1.5) within 5' of NGC 1399** x 1,282 GCs | quasar S/N vs $z_s$ + per-pair lensing S/N | the channel is OPEN in DR1: 2 alignments < 5" (closest 3.59"), both with lensing S/N << 1 sigma; PA-randomised null 1.4 +- 1.2 (p = 0.41) -- chance alignments, as the mas-scale lensing expectation demands |
+| 4 | **Q+G+L** quasar + nearby-galaxy lens | the 26 lens-cut close pairs | observed S/N vs $z_s$ + SIS-magnified S/N (mu = 1 + 2$\theta_E$/beta) | the galaxy lens boosts the quasar S/N by ~60% (median) |
+| 5 | **GC+G+L** GC + nearby galaxy + lens | the NGC 1399 compound (sigma = 340 km/s halo + GC system) | halo lensing S/N vs $z_s$ at beta = 5" | the halo carries the signal; the GCs perturb it at the 1e-5 level |
+
+Class 3 is the surprise: the Fornax field IS in the DR1 footprint (wide
+spectro tables, unlike the deep fields of class 1), so the GC-lensed-quasar
+channel can actually be tested - and the test says the alignments are
+chance, quantitatively consistent with the He+18 (arXiv:1707.01849)
+resolution-wall expectation.
+
 ## What the survey says (headline science)
 
 - **Class Q is source-limited, not geometry-limited.** The pairs split cleanly
@@ -86,6 +106,9 @@ confirmed-lens catalogue is used):
 | `lens_snr_population.png` | (a) class-Q source S/N vs z_s with binned median + 16–84% bands and the example-6 lens cut highlighted; (b) class-G blob S/N vs deflector z with the 8σ threshold; (c) class-C per-GC photometric lensing S/N vs m_VIS — every candidate ≪ 3σ |
 | `lens_geometry_guide.png` | (a) observed separation vs SIS θ_E with the sep = 2θ_E and sep = θ_E loci (pairs + arc blobs); (b) the resolution wall: θ_E distributions of the three classes against the 0.16″ VIS PSF |
 | `vis_denoise_qc.png` | the flagship arc field raw (MTF display) vs PSF-matched significance map, with the 2.41× per-beam gain and the arc-search annulus marked |
+| `compound_classes_snr.png` | the wide compound survey: five panels (a-e), one SNR(z) study per compound class (Q+L, GC+L, GC+Q+L, Q+G+L, GC+G+L) |
+| `compound_survey_population.csv` | the compound-survey population table (class QL/QGL/GCL/GCQL/GCGL, z, S/N, geometry, note) |
+| `fornax_qso_population.csv` | committed fallback: the 1,417 wide-SPE quasar candidates within 5' of NGC 1399 |
 | `lens_snr_population.csv` | the full three-class population table (class, z, S/N, geometry, note) |
 | `lens_spectra_remeasure.csv` | workbench per-bin S/N of the flagship spectra |
 | `pair_population.csv` | committed class-Q fallback (841 pairs, built from the DR1 deep-field SPE × MER cross-match) |

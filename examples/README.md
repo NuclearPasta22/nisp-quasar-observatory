@@ -443,6 +443,9 @@ python examples/07_lens_snr_survey/make_lens_snr_survey.py --run-dir <dir>
 | `lens_snr_population.png` | (a) class-Q source S/N vs z_s with binned median + 16-84% bands and the example-6 lens cut; (b) class-G blob S/N vs z (8-sigma line); (c) class-C photometric lensing S/N vs m_VIS - every candidate far below 3 sigma |
 | `lens_geometry_guide.png` | (a) separation vs SIS theta_E with the sep = 2 theta_E and sep = theta_E loci; (b) the resolution wall: theta_E of the three classes against the 0.16" VIS PSF |
 | `vis_denoise_qc.png` | flagship arc field raw vs PSF-matched significance map (2.41x per-beam gain), arc-search annulus marked |
+| `compound_classes_snr.png` | the wide compound survey: SNR(z) for the five compound classes (Q+L, GC+L, GC+Q+L, Q+G+L, GC+G+L) |
+| `compound_survey_population.csv` | the compound-survey population table |
+| `fornax_qso_population.csv` | committed fallback: 1,417 wide-SPE quasar candidates within 5' of NGC 1399 |
 | `lens_snr_population.csv` | the three-class population table |
 | `lens_spectra_remeasure.csv` | workbench per-bin S/N of the flagship NISP spectra (z = 6.071 source: 10.6/bin; arc deflector z = 0.419: 19.9/bin; pair deflector: non-detection, recorded) |
 | `pair_population.csv` | committed class-Q fallback (841 pairs) |
@@ -456,7 +459,20 @@ stacking, He et al. 2018, arXiv:1707.01849). The VIS denoising step follows
 the classical recipe - sigma-clipped noise-based sky (Akhlaghi & Ichikawa
 2015, arXiv:1505.01664) + a Gaussian filter matched to the 0.16" VIS PSF with
 exact noise propagation - implemented as
-`nisp_quasar_workbench.denoise_vis_snr_map`.
+`nisp_quasar_workbench.denoise_vis_snr_map` and applied to the example-6
+showcase VIS displays (figures 01/04/06 there, captioned as denoised).
+
+**The wide compound survey** (`compound_classes_snr.png`): five compound
+lens-system classes, each with its own SNR(z) study - (1) quasar + lens (the
+841 pairs), (2) GC + lens (alignments flat in z_l), (3) GC + quasar + lens:
+the Fornax field IS in DR1 (1,417 wide-SPE quasar candidates within 5' of
+NGC 1399), giving 2 GC x quasar alignments < 5" (closest 3.59", lensing
+S/N << 1 sigma; PA-randomised null 1.4 +/- 1.2, p = 0.41 - chance, as the
+mas-scale expectation demands), (4) quasar + nearby-galaxy lens (the 26
+lens-cut pairs; the galaxy lens boosts the quasar S/N by ~60% median via
+mu = 1 + 2 theta_E/beta), and (5) GC + nearby galaxy + lens (the NGC 1399
+compound: the sigma = 340 km/s halo carries the signal, the GC system
+perturbs it at the 1e-5 level).
 
 Paper anchors: McCracken et al. 2025 (arXiv:2503.15303); Le Brun et al. 2025
 (arXiv:2503.15308); Gabarra et al. 2023 (A&A 676, A34); Akhlaghi & Ichikawa
