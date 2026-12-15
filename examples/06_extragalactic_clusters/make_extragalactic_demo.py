@@ -1463,7 +1463,7 @@ def main(argv=None):
                                    run_dir / "01_ngc1399_vis_field.png",
                                    "NGC 1399 and its globular-cluster system (Fornax)",
                                    mark_target=False, stretch="mtf", style="showcase",
-                                   mtf_mean=0.30, mtf_clip=99.9)
+                                   mtf_mean=0.30, mtf_clip=99.9, denoise=True)
         except Exception as exc:
             log(f"  WARNING: figure 01 rendering failed ({exc})")
     else:
@@ -1751,6 +1751,15 @@ def main(argv=None):
             # its envelope stay plainly visible in a noise-dominated field
             # where a foreground star would otherwise set the clip
             # (display tuning only -- see caption)
+            # denoise before display: noise-based sky removal + PSF-matched
+            # filtering (Akhlaghi & Ichikawa 2015, arXiv:1505.01664), the same
+            # calibrated kernel as the example-7 significance maps -- a display
+            # and detection aid for the faint envelope, noted in the caption
+            try:
+                data_p = wb.denoise_vis_snr_map(
+                    data_p, pix_scale=pix_p, psf_fwhm=VIS_PSF_FWHM)[0]
+            except RuntimeError as _exc:
+                log(f"  note: figure 04 wide panel left raw ({_exc})")
             shown_p = wb.mtf_display_scale(data_p, mean_target=0.30,
                                            clip_percentile=99.9)
             ny_p, nx_p = data_p.shape
@@ -1764,6 +1773,10 @@ def main(argv=None):
             zx0 = min(max(int(round(0.5 * (_pxg + _pxq))) - half_z, 0), nx_p - 2 * half_z - 1)
             zy0 = min(max(int(round(0.5 * (_pyg + _pyq))) - half_z, 0), ny_p - 2 * half_z - 1)
             zoom_raw = data_p[zy0:zy0 + 2 * half_z + 1, zx0:zx0 + 2 * half_z + 1]
+            # the crop is display-scaled locally (a global stretch solved on
+            # the whole field renders a small crop almost entirely black); the
+            # sky + PSF-matched denoising was already applied to data_p above,
+            # so the zoom inherits it
             zoom_p = wb.mtf_display_scale(zoom_raw, mean_target=0.30,
                                           clip_percentile=99.5)
 
@@ -1802,7 +1815,8 @@ def main(argv=None):
                      f"m_VIS = {flagship_pair['gal_vis_mag']:.2f}; z = {flagship_pair['qso_z']:.3f} "
                      f"quasar candidate {flagship_pair['sep_arcsec']:.2f}\u2033 away (dashed circle, VIS dropout).\n"
                      f"{pix_p:.2f}\u2033/px \u00b7 MTF display stretch, solved per panel "
-                     f"(arXiv:2503.15324) \u00b7 "
+                     f"(arXiv:2503.15324) \u00b7 sky + PSF-matched denoised display "
+                     f"(arXiv:1505.01664) \u00b7 "
                      f"RA={flagship_pair['gal_ra']:.5f}\u00b0 Dec={flagship_pair['gal_dec']:+.5f}\u00b0",
                      fontsize=8, color="#555555", va="top")
             fig.savefig(run_dir / "04_quasarlens_vis.png", dpi=180)
@@ -1916,6 +1930,14 @@ def main(argv=None):
         # brighter setting (mean 0.30, 99.9% clip) so the deflector and any
         # faint tangential feature stay plainly visible; right:
         # percentile-asinh diagnostic map of the residual (signed).
+        # same denoising treatment as figure 04: sky + PSF-matched filter
+        # before the MTF stretch (Akhlaghi & Ichikawa 2015, arXiv:1505.01664);
+        # the residual panel on the right is computed from the raw stack
+        try:
+            data_g = wb.denoise_vis_snr_map(
+                data_g, pix_scale=pix_g, psf_fwhm=VIS_PSF_FWHM)[0]
+        except RuntimeError as _exc:
+            log(f"  note: figure 06 left panel left raw ({_exc})")
         shown_l = wb.mtf_display_scale(data_g, mean_target=0.30,
                                        clip_percentile=99.9)
         axl.imshow(shown_l, origin="lower", cmap="gray", aspect="equal")
@@ -1965,7 +1987,8 @@ def main(argv=None):
                  f"blob r = {arc_showcase['cand']['r_arcsec']:.2f}\" \u2248 \u03b8_E, SNR = {arc_showcase['cand']['snr']:.0f}, "
                  f"\u03c3_SIS \u2248 {arc_showcase['sigma_implied']:.0f} km/s (unconfirmed candidate).\n"
                  "Methods: Gavazzi+14 (arXiv:1404.4409); More+16 (arXiv:1509.06540); "
-                 "VIS display: SLDE MTF scaling (arXiv:2503.15324).",
+                 "VIS display: SLDE MTF scaling (arXiv:2503.15324); left panel "
+                 "sky + PSF-matched denoised (arXiv:1505.01664), residual from the raw stack.",
                  fontsize=8, color="#555555")
         fig.tight_layout(rect=(0, 0.085, 1, 0.90))
         fig.savefig(run_dir / "06_galaxylens_vis.png", dpi=180)

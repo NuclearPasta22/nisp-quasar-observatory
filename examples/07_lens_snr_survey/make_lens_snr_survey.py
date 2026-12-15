@@ -306,8 +306,9 @@ def _binned_band(ax, z, y, lo_z, hi_z, color, label, min_n=8, bw=0.25):
 def fig_population(pairs, arcs, gcs, run_dir):
     """SNR(z) for the three lens classes -- the example-4 panel layout."""
     fig, (axA, axB, axC) = plt.subplots(3, 1, figsize=(12.5, 14.5))
-    fig.suptitle("Lens-candidate signal-to-noise across redshift: the three "
-                 "blind-search classes of example 6", fontsize=13, fontweight="bold")
+    fig.suptitle("Signal-to-noise of the DR1 lens candidates across redshift: "
+                 "the three blind-search classes of example 6", fontsize=13,
+                 fontweight="bold")
 
     # (a) class Q: source-quasar SPE S/N vs z_s
     zq = np.array([p["qso_z"] for p in pairs])
@@ -334,8 +335,8 @@ def fig_population(pairs, arcs, gcs, run_dir):
     axA.legend(fontsize=8, loc="upper right", frameon=False)
     axA.grid(alpha=0.2)
     panel_label(axA, "a")
-    axA.set_title("Class Q \u2014 quasar lenses: how well do we know each source?",
-                  fontsize=11, loc="left")
+    axA.set_title("Class Q \u2014 source-quasar continuum S/N declines with $z_s$ "
+                  "(binned median, 16\u201384%)", fontsize=11, loc="left")
 
     # (b) class G: arc-blob SNR vs deflector z
     zg = np.array([float(a["deflector_z"]) for a in arcs])
@@ -356,7 +357,8 @@ def fig_population(pairs, arcs, gcs, run_dir):
     axB.legend(fontsize=8, loc="lower left", frameon=False)
     axB.grid(alpha=0.2)
     panel_label(axB, "b")
-    axB.set_title("Class G \u2014 galaxy lenses: strength of the arc-search residual",
+    axB.set_title("Class G \u2014 arc-search residual S/N vs deflector redshift: "
+                  "all candidates clear the 8$\\sigma$ threshold",
                   fontsize=11, loc="left")
 
     # (c) class C: per-GC photometric lensing SNR vs GC apparent magnitude
@@ -378,7 +380,8 @@ def fig_population(pairs, arcs, gcs, run_dir):
     axC.legend(fontsize=8, loc="upper left", frameon=False)
     axC.grid(alpha=0.2)
     panel_label(axC, "c")
-    axC.set_title("Class C \u2014 globular-cluster lenses: the signal that stacking hunts",
+    axC.set_title("Class C \u2014 photometric lensing S/N of the blind GC sample: "
+                  "every candidate \u226a 3$\\sigma$",
                   fontsize=11, loc="left")
 
     footnote(fig, FOOT)
@@ -421,7 +424,8 @@ def fig_geometry(pairs, arcs, gcs, run_dir):
     axA.legend(fontsize=8, loc="upper left", frameon=False)
     axA.grid(alpha=0.2, which="both")
     panel_label(axA, "a")
-    axA.set_title("Which pairs are geometrically consistent with lensing?",
+    axA.set_title("Pair separation vs SIS Einstein radius: the lens cut selects "
+                  "sep $< 2\\theta_E$",
                   fontsize=11, loc="left")
 
     # (b) the resolution wall: theta_E distributions per class vs the VIS PSF
@@ -448,7 +452,8 @@ def fig_geometry(pairs, arcs, gcs, run_dir):
     axB.set_xlim(1, 5000)
     axB.grid(alpha=0.2, which="both")
     panel_label(axB, "b")
-    axB.set_title("The resolution wall: GC lensing is mas-scale by construction",
+    axB.set_title("Lensing angular scale vs the 0.16\u2033 VIS PSF:\n"
+                  "GC lensing is mas-scale by construction",
                   fontsize=11, loc="left")
 
     footnote(fig, FOOT)
@@ -546,8 +551,9 @@ def fig_denoise_qc(run_dir, arc_fp):
                 ha="center", va="bottom", fontsize=10)
     panel_label(axA, "a", color="white")
     panel_label(axB, "b", color="white")
-    fig.suptitle("VIS noise reduction for lens searches: sky + PSF-matched filtering",
-                 fontsize=13, y=0.97)
+    fig.suptitle("PSF-matched noise reduction of the DR1 VIS stack: "
+                 f"{beam_gain:.1f}$\\times$ significance gain per beam for "
+                 "PSF-scale features", fontsize=13, y=0.97)
     footnote(fig,
              f"Sky: sigma-clipped median (Akhlaghi & Ichikawa 2015, arXiv:1505.01664); filter matched to the "
              f"VIS PSF FWHM = {VIS_PSF_FWHM}\u2033 (McCracken+25, arXiv:2503.15303): per-beam noise "
@@ -561,6 +567,369 @@ def fig_denoise_qc(run_dir, arc_fp):
     plt.close(fig)
     log(f"      wrote {out.name}")
     return dict(sigma_pix=sig, sigma_beam=sigma_beam, beam_gain=beam_gain)
+
+
+# --------------------------------------------------------------------------- #
+# Part E: the wide compound survey -- five lens-system classes                #
+# --------------------------------------------------------------------------- #
+# Every compound system the DR1 blind searches support, each with its own
+# SNR(z) observable (the example-4 panel treatment):
+#   1. Q+L    quasar + lens               -- source quasar lensed by a galaxy
+#   2. GC+L   GC + lens                   -- the GC is the deflector
+#   3. GC+Q+L GC + quasar + lens          -- a GC lensing a quasar source
+#   4. Q+G+L  quasar + nearby galaxy lens -- the close-pair lens-cut systems
+#   5. GC+G+L GC + nearby galaxy + lens   -- the NGC 1399 halo + GC compound
+SIG_NGC1399 = 340.0     # km/s, stellar velocity dispersion (HyperLeda/RC3)
+SEARCH_CONE = dict(ra=269.3, dec=66.1, radius_deg=0.3)   # example-6 D1 cone
+NGC1399 = dict(ra=54.6210, dec=-35.4506)
+
+
+def _great_circle_deg(ra1, dec1, ra2, dec2):
+    ra1, dec1, ra2, dec2 = map(math.radians, (ra1, dec1, ra2, dec2))
+    return math.degrees(math.acos(max(-1.0, min(1.0,
+        math.sin(dec1) * math.sin(dec2)
+        + math.cos(dec1) * math.cos(dec2) * math.cos(ra1 - ra2)))))
+
+
+SEP_EDFN_FORNAX = _great_circle_deg(SEARCH_CONE["ra"], SEARCH_CONE["dec"],
+                                    NGC1399["ra"], NGC1399["dec"])
+
+
+def load_gc_alignments():
+    """Class GC+L: the example-6 GC x extended-source alignments (the nearest
+    50 are committed; the run summary carries the full 299)."""
+    return rows_of(EX6 / "lens_search_gc_alignments.csv")
+
+
+def _theta_e_of_gc_mag(mag):
+    """theta_E(z_s = 1) for a GC of a given m_VIS, interpolated from the blind
+    catalogue (the same mass calibration as example 6's figure 08)."""
+    gcs = load_gc_population()
+    gc_m = np.array([float(g["vis_ab_mag"]) for g in gcs])
+    gc_t = np.array([float(g["theta_e_arcsec_zs1"]) for g in gcs])
+    order = np.argsort(gc_m)
+    return float(np.interp(mag, gc_m[order], gc_t[order]))
+
+
+def compound_rows(pairs, gcs, gcq):
+    """The compound-survey population table (mirrors lens_snr_population.csv;
+    aux2 carries the class-specific geometry: mu for pairs, theta_E halo for
+    the compound-halo curve)."""
+    rows = []
+    aligns = load_gc_alignments()
+    # 1. Q+L and 4. Q+G+L share the pair population
+    for p in pairs:
+        mu = 1.0 + 2.0 * p["theta_e_sis220"] / max(p["sep_arcsec"], 1e-3)
+        cls = "QGL" if p["in_ex6_lens_cut"] else "QL"
+        rows.append(dict(cls=cls, z=p["qso_z"], snr=p["qso_snr"],
+                         aux1=p["sep_arcsec"], aux2=round(mu, 4),
+                         note=f"deflector OBJ {p['gal_object_id']} (z={p['gal_z']})"))
+    # 2. GC+L: per-alignment lensing S/N at the observed configuration
+    for a in aligns:
+        th1 = _theta_e_of_gc_mag(a["gc_vis_mag"])
+        snr_src = vis_snr_of_mag(a["ext_source_vis_mag"])
+        snr_lens = (th1 / max(float(a["separation_arcsec"]), 1e-3)) ** 2 * snr_src
+        rows.append(dict(cls="GCL", z=Z_GC_HOST, snr=round(snr_lens, 5),
+                         aux1=a["separation_arcsec"], aux2=a["gc_vis_mag"],
+                         note=f"GC m={a['gc_vis_mag']} x ext m={a['ext_source_vis_mag']}"))
+    # 3. GC+Q+L: the observed GC x quasar alignments and their lensing S/N
+    for p in gcq:
+        snr_lens = (p["theta_e_gc_zs1"] / max(p["sep_arcsec"], 1e-3)) ** 2 * p["qso_snr"]
+        rows.append(dict(cls="GCQL", z=p["qso_z"], snr=round(snr_lens, 5),
+                         aux1=p["sep_arcsec"], aux2=p["theta_e_gc_zs1"],
+                         note=f"GC m={p['gc_vis_mag']} x qso OBJ {p['qso_object_id']} "
+                              f"(S/N={p['qso_snr']})"))
+    # 5. GC+G+L: the halo curve on a z_s grid
+    for zs in np.linspace(0.5, 6.0, 23):
+        th_halo = theta_e_sis_arcsec(SIG_NGC1399, Z_GC_HOST, float(zs))
+        snr_lens = 2.0 * th_halo / 5.0 * vis_snr_of_mag(24.5)   # beta = 5"
+        rows.append(dict(cls="GCGL", z=round(float(zs), 3),
+                         snr=round(float(snr_lens), 3), aux1=round(th_halo, 4),
+                         aux2=SIG_NGC1399,
+                         note="NGC 1399 halo (sigma=340 km/s), beta=5"))
+    return rows
+
+
+def fig_compound(pairs, gcs, run_dir, fornax_qso, gcq, gcq_null):
+    """The wide compound survey: S/N vs redshift for the five lens-system
+    classes (example-4 panel treatment: scatter + binned median + 16-84%)."""
+    fig = plt.figure(figsize=(17.5, 10.8))
+    gs = fig.add_gridspec(2, 3, wspace=0.26, hspace=0.32,
+                          left=0.055, right=0.965, top=0.895, bottom=0.145)
+    axs = [fig.add_subplot(gs[i // 3, i % 3]) for i in range(6)]
+    fig.delaxes(axs[5])
+    axA, axB, axC, axD, axE = axs[:5]
+    fig.suptitle("The wide compound-lens survey: signal-to-noise vs redshift "
+                 "for the five DR1 lens-system classes", fontsize=13,
+                 fontweight="bold", y=0.965)
+
+    # (a) Q+L: source quasar lensed by a galaxy -- S/N(z_s) of all pairs
+    zq = np.array([p["qso_z"] for p in pairs])
+    sq = np.array([p["qso_snr"] for p in pairs])
+    inlens = np.array([bool(p["in_ex6_lens_cut"]) for p in pairs])
+    ok = np.isfinite(sq) & (sq > 0)
+    axA.scatter(zq[ok & ~inlens], sq[ok & ~inlens], s=4, alpha=0.20,
+                color="#4878b0", edgecolors="none", label="all pairs < 5\u2033")
+    axA.scatter(zq[ok & inlens], sq[ok & inlens], s=14, color=C_DATA,
+                edgecolors="k", linewidths=0.3, label="lens cut (0.3\u20132\u2033)")
+    axA.set_yscale("log")
+    _binned_band(axA, zq[ok], sq[ok], 1.5, 9.0, "#123a6b",
+                 "median (binned) + 16\u201384%")
+    axA.set_xlim(1.5, 9.0)
+    axA.set_ylim(max(0.05, 0.3 * np.percentile(sq[ok], 1)),
+                 3.0 * np.percentile(sq[ok], 99.9))
+    axA.set_xlabel("source redshift $z_s$")
+    axA.set_ylabel("ESA SPE continuum S/N")
+    axA.legend(fontsize=8, loc="upper right", frameon=False)
+    axA.grid(alpha=0.2)
+    panel_label(axA, "a")
+    axA.set_title(f"1. quasar + lens: source S/N vs $z_s$ ({len(pairs)} pairs)",
+                  fontsize=11, loc="left")
+
+    # (b) GC+L: per-alignment lensing S/N vs lens redshift -- flat by design
+    aligns = load_gc_alignments()
+    zl_grid = np.linspace(0.001, 0.05, 60)
+    base_r = theta_e_sis_arcsec(SIG_NGC1399, Z_GC_HOST, 1.0)  # distance anchor
+    for a in aligns:
+        th1 = _theta_e_of_gc_mag(a["gc_vis_mag"])
+        beta = max(float(a["separation_arcsec"]), 1e-3)
+        snr_src = vis_snr_of_mag(a["ext_source_vis_mag"])
+        # catalogue theta_E (calibrated at z_l = 0.0048) rescaled with the
+        # sqrt(D_ls/D_l) distance ratio: GC lensing S/N is flat in z_l
+        curve = [(th1 * math.sqrt(
+            max(theta_e_sis_arcsec(SIG_NGC1399, zl_, 1.0) / base_r, 1e-6))
+            / beta) ** 2 * snr_src for zl_ in zl_grid]
+        flagship = abs(float(a["gc_vis_mag"]) - 22.02) < 0.005
+        axB.plot(zl_grid, curve, lw=1.8 if flagship else 0.5,
+                 color=C_DATA if flagship else C_GREY,
+                 alpha=1.0 if flagship else 0.5, zorder=5 if flagship else 2)
+    axB.axhline(3.0, color=C_MODEL, ls="--", lw=1.3, label="3$\\sigma$ detection")
+    axB.axvline(Z_GC_HOST, color=C_ACC, ls=":", lw=1.3,
+                label=f"NGC 1399 ($z_l$={Z_GC_HOST})")
+    axB.set_yscale("log")
+    axB.set_xlim(0.001, 0.05)
+    axB.set_ylim(1e-6, 30)
+    axB.set_xlabel("lens redshift $z_l$")
+    axB.set_ylabel("photometric lensing S/N")
+    axB.legend(fontsize=8, loc="upper right", frameon=False)
+    axB.grid(alpha=0.2, which="both")
+    panel_label(axB, "b")
+    axB.set_title(f"2. GC + lens: {len(aligns)} alignments -- S/N flat in $z_l$ "
+                  "($D_{ls}/D_l$ frozen)", fontsize=11, loc="left")
+
+    # (c) GC+Q+L: the Fornax field IS in DR1 (wide spectro tables) -- 1,416
+    # quasar candidates around NGC 1399; 2 GC x quasar alignments < 5",
+    # both carrying a negligible lensing signal
+    zc = np.array([float(r["spe_z"]) for r in fornax_qso])
+    sc = np.array([float(r["spe_cont_snr"] or 0) for r in fornax_qso])
+    okc = np.isfinite(sc) & (sc > 0)
+    axC.scatter(zc[okc], sc[okc], s=3, alpha=0.18, color="#4878b0",
+                edgecolors="none", label=f"{int(okc.sum())} Fornax-field "
+                "quasar candidates (wide SPE, z > 1.5)")
+    _binned_band(axC, zc[okc], sc[okc], 1.5, 7.0, "#123a6b",
+                 "median (binned) + 16\u201384%")
+    if gcq:
+        zq2 = np.array([p["qso_z"] for p in gcq])
+        sq2 = np.array([p["qso_snr"] for p in gcq])
+        axC.scatter(zq2, sq2, s=90, marker="*", color=C_DATA,
+                    edgecolors="k", linewidths=0.5, zorder=6,
+                    label=f"GC $\\times$ quasar alignments < 5\u2033 ({len(gcq)})")
+        for p in gcq:
+            axC.annotate(f"{p['sep_arcsec']:.2f}\u2033",
+                         (p["qso_z"], p["qso_snr"]), textcoords="offset points",
+                         xytext=(6, -10), fontsize=7.5, color=C_DATA)
+        snr_lens_close = gcq[0]["theta_e_gc_zs1"] ** 2 / gcq[0]["sep_arcsec"] ** 2 \
+            * gcq[0]["qso_snr"]
+        axC.text(0.03, 0.96,
+                 f"closest: {gcq[0]['sep_arcsec']:.2f}\u2033 from an "
+                 f"$m_{{VIS}}$={gcq[0]['gc_vis_mag']} GC $\\to$ lensing S/N "
+                 f"= {snr_lens_close:.2f}$\\sigma$\n"
+                 f"PA-randomised null: {gcq_null['null_mean']:.1f} $\\pm$ "
+                 f"{gcq_null['null_std']:.1f} pairs (observed "
+                 f"{gcq_null['observed']}, p = {gcq_null['p_value']:.2f})",
+                 transform=axC.transAxes, fontsize=8, va="top", color=C_DATA)
+    axC.set_yscale("log")
+    axC.set_xlim(1.5, 7.0)
+    if okc.any():
+        axC.set_ylim(max(0.05, 0.3 * np.percentile(sc[okc], 1)),
+                     3.0 * np.percentile(sc[okc], 99.9))
+    axC.set_xlabel("source redshift $z_s$ (wide SPE, rank 0)")
+    axC.set_ylabel("ESA SPE continuum S/N")
+    axC.legend(fontsize=8, loc="lower left", frameon=False)
+    axC.grid(alpha=0.2)
+    panel_label(axC, "c")
+    axC.set_title("3. GC + quasar + lens: the channel is open in DR1,\n"
+                  "but every GC$\\times$quasar signal is $\\ll 1\\sigma$",
+                  fontsize=11, loc="left")
+
+    # (d) Q+G+L: the lens-cut close pairs -- the galaxy lens magnifies the
+    # quasar (SIS, beta > theta_E: mu = 1 + 2 theta_E / beta)
+    lp = [p for p in pairs if p["in_ex6_lens_cut"]] or pairs[:20]
+    zd = np.array([p["qso_z"] for p in lp])
+    sd = np.array([p["qso_snr"] for p in lp])
+    mu = np.array([1.0 + 2.0 * p["theta_e_sis220"] / max(p["sep_arcsec"], 1e-3)
+                   for p in lp])
+    axD.scatter(zd, sd, s=26, color=C_DATA, edgecolors="k", linewidths=0.3,
+                label="observed S/N")
+    axD.scatter(zd, sd * np.sqrt(mu), s=26, color=C_ACC, marker="^",
+                edgecolors="k", linewidths=0.3,
+                label="S/N with SIS magnification ($\\mu=1+2\\theta_E/\\beta$)")
+    _binned_band(axD, zd, sd, 1.5, 9.0, "#123a6b", "median (binned) + 16\u201384%")
+    axD.set_yscale("log")
+    axD.set_xlim(1.5, 9.0)
+    lo_all = min(float(np.nanmin(sd)), float(np.nanmin(sd * np.sqrt(mu))))
+    hi_all = max(float(np.nanmax(sd)), float(np.nanmax(sd * np.sqrt(mu))))
+    axD.set_ylim(max(0.05, 0.3 * lo_all), 3.0 * hi_all)
+    axD.set_xlabel("source redshift $z_s$")
+    axD.set_ylabel("ESA SPE continuum S/N")
+    axD.legend(fontsize=8, loc="upper right", frameon=False)
+    axD.grid(alpha=0.2)
+    panel_label(axD, "d")
+    med_boost = float(np.median(np.sqrt(mu) - 1.0)) * 100.0
+    axD.set_title(f"4. quasar + nearby-galaxy lens: {len(lp)} lens-cut pairs -- "
+                  f"magnification boosts S/N by ~{med_boost:.0f}% (median)",
+                  fontsize=11, loc="left")
+
+    # (e) GC+G+L: the NGC 1399 compound lens -- the halo carries the signal
+    zs_grid = np.linspace(0.5, 6.0, 80)
+    th_halo = np.array([theta_e_sis_arcsec(SIG_NGC1399, Z_GC_HOST, float(z))
+                        for z in zs_grid])
+    snr_src = vis_snr_of_mag(24.5)
+    snr_halo = 2.0 * th_halo / 5.0 * snr_src                   # beta = 5"
+    gc_th = np.array([float(g["theta_e_arcsec_zs1"]) for g in gcs])
+    snr_gc_hi = 2.0 * float(gc_th.max()) / 1.04 * snr_src
+    snr_gc_lo = 2.0 * float(gc_th.min()) / 2.5 * snr_src
+    axE.plot(zs_grid, snr_halo, color=C_DATA, lw=2.0,
+             label="NGC 1399 halo ($\\sigma$=340 km/s, $\\beta$=5\u2033)")
+    axE.axhspan(snr_gc_lo, snr_gc_hi, color=C_ALT, alpha=0.25,
+                label="GC system contribution (band across the sample)")
+    axE.axhline(3.0, color=C_MODEL, ls="--", lw=1.3, label="3$\\sigma$ detection")
+    axE.set_yscale("log")
+    axE.set_xlim(0.5, 6.0)
+    axE.set_ylim(1e-4, 1e4)
+    axE.set_xlabel("source redshift $z_s$")
+    axE.set_ylabel("photometric lensing S/N")
+    axE.legend(fontsize=8, loc="upper left", frameon=False)
+    axE.grid(alpha=0.2, which="both")
+    panel_label(axE, "e")
+    axE.set_title("5. GC + nearby-galaxy + lens: the halo carries the signal; "
+                  "GCs perturb it at the $10^{-5}$ level", fontsize=11, loc="left")
+
+    footnote(fig,
+             "Compound classes 1-5 defined from the example-6 blind searches only.  "
+             "SPE S/N: ESA DR1 catalogue; lensing S/N: (mu-1) x S/N_VIS(source) with mu "
+             "from the SIS/point-mass geometries quoted per panel; depth I_E = 25.6 "
+             "(10 sigma; McCracken+25, arXiv:2503.15303).  NGC 1399 sigma = 340 km/s "
+             "(HyperLeda/RC3).  GC lensing statistics: He+18 (arXiv:1707.01849).",
+             width=160)
+    fig.tight_layout(rect=(0, 0.085, 1, 0.93))
+    out = run_dir / "compound_classes_snr.png"
+    fig.savefig(out, dpi=180)
+    plt.close(fig)
+    log(f"      wrote {out.name}")
+    return out
+
+
+FORNAX_RADIUS_DEG = 5.0 / 60.0
+
+
+def load_fornax_quasars(run_dir, offline):
+    """Class GC+Q+L: SPE quasar candidates (rank 0, z > 1.5) within 5' of
+    NGC 1399, from the DR1 *wide* spectro tables -- the Fornax field IS in
+    the DR1 footprint (unlike the deep fields used by class Q).  Cached
+    after the first query; committed-catalogue fallback offline."""
+    cache = run_dir / "_cache" / "fornax_qso_z_gt_1p5.csv"
+    if cache.exists() and cache.stat().st_size > 10:
+        return rows_of(cache)
+    rows = []
+    if not offline:
+        adql = f"""
+        SELECT q.object_id, q.spe_z, q.spe_z_err, q.spe_cont_snr, q.spe_subclass,
+               m.right_ascension AS ra, m.declination AS dec
+        FROM dr1.spectro_z_spe_qso_candidates_wide q
+        JOIN dr1.mer_catalogue_wide_survey m ON q.object_id = m.object_id
+        WHERE q.spe_rank = 0 AND q.spe_z > 1.5
+          AND 1=CONTAINS(POINT('ICRS', m.right_ascension, m.declination),
+                         CIRCLE('ICRS', {NGC1399['ra']}, {NGC1399['dec']},
+                                {FORNAX_RADIUS_DEG}))"""
+        try:
+            rows = wb._tap_sync_csv(adql, timeout=300)
+        except Exception as exc:
+            log(f"  WARNING: Fornax quasar TAP query failed ({exc})")
+    if rows:
+        with open(cache, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+        return rows
+    committed = rows_of(HERE / "fornax_qso_population.csv")
+    if committed:
+        log("  WARNING: archive unavailable -- using the committed Fornax "
+            "quasar catalogue")
+        return committed
+    return []
+
+
+def gc_quasar_pairs(gcs, fornax_qso):
+    """Class GC+Q+L: GC x quasar-candidate alignments within 5 arcsec."""
+    if not gcs or not fornax_qso:
+        return []
+    gra = np.array([float(g["ra_deg"]) for g in gcs])
+    gdec = np.array([float(g["dec_deg"]) for g in gcs])
+    qra = np.array([float(r["ra"]) for r in fornax_qso])
+    qdec = np.array([float(r["dec"]) for r in fornax_qso])
+    cd = math.cos(math.radians(0.5 * (float(gdec.mean()) + float(qdec.mean()))))
+    out = []
+    for i in range(len(gra)):
+        sep = np.hypot((qra - gra[i]) * 3600.0 * cd, (qdec - gdec[i]) * 3600.0)
+        for j in np.where(sep < 5.0)[0]:
+            out.append(dict(
+                sep_arcsec=round(float(sep[j]), 3),
+                gc_vis_mag=gcs[i]["vis_ab_mag"],
+                qso_object_id=fornax_qso[j]["object_id"],
+                qso_z=round(float(fornax_qso[j]["spe_z"]), 4),
+                qso_snr=round(float(fornax_qso[j]["spe_cont_snr"] or 0), 2),
+                theta_e_gc_zs1=_theta_e_of_gc_mag(gcs[i]["vis_ab_mag"])))
+    out.sort(key=lambda p: p["sep_arcsec"])
+    return out
+
+
+def gcq_null_test(gcs, fornax_qso, n_draws=500, seed=42):
+    """PA-randomised null for the GC x quasar alignments (the example-6 D2
+    method): rotate each GC's position about NGC 1399 by a random position
+    angle, preserving the GC radial distribution and the (highly non-uniform)
+    wide-spectroscopy footprint, and recount the pairs < 5"."""
+    rng = np.random.default_rng(seed)
+    gra0 = np.array([float(g["ra_deg"]) for g in gcs])
+    gdec0 = np.array([float(g["dec_deg"]) for g in gcs])
+    qra = np.array([float(r["ra"]) for r in fornax_qso])
+    qdec = np.array([float(r["dec"]) for r in fornax_qso])
+    ra_c, dec_c = math.radians(NGC1399["ra"]), math.radians(NGC1399["dec"])
+    cd = math.cos(math.radians(0.5 * (float(gdec0.mean()) + float(qdec.mean()))))
+
+    def _npairs(gra, gdec):
+        n = 0
+        for i in range(len(gra)):
+            sep = np.hypot((qra - gra[i]) * 3600.0 * cd,
+                           (qdec - gdec[i]) * 3600.0)
+            n += int((sep < 5.0).sum())
+        return n
+
+    null = np.empty(n_draws)
+    for k in range(n_draws):
+        pa = rng.uniform(0.0, 2.0 * math.pi, size=len(gra0))
+        rar, decr = np.radians(gra0), np.radians(gdec0)
+        xi = (rar - ra_c) * np.cos(decr)
+        eta = decr - dec_c
+        xr = xi * np.cos(pa) - eta * np.sin(pa)
+        yr = xi * np.sin(pa) + eta * np.cos(pa)
+        null[k] = _npairs(np.degrees(xr / np.cos(decr) + ra_c),
+                          np.degrees(yr + dec_c))
+    obs = _npairs(gra0, gdec0)
+    p_val = float((np.sum(null >= obs) + 1) / (n_draws + 1))
+    return dict(observed=obs, null_mean=float(null.mean()),
+                null_std=float(null.std()), p_value=p_val,
+                null_max=int(null.max()))
 
 
 # --------------------------------------------------------------------------- #
@@ -606,6 +975,21 @@ def main(argv=None):
 
     spec_rows = remeasure_spectra(run_dir, offline)
 
+    # --- Part E: the wide compound survey --------------------------------- #
+    log("  compound survey: five lens-system classes ...")
+    fornax_qso = load_fornax_quasars(run_dir, offline)
+    gcq = gc_quasar_pairs(gcs, fornax_qso)
+    closest = f"{gcq[0]['sep_arcsec']:.2f}\"" if gcq else "--"
+    log(f"      class GC+Q+L: {len(fornax_qso)} quasar candidates (wide SPE, "
+        f"z > 1.5) within 5' of NGC 1399 -> {len(gcq)} GC x quasar alignments "
+        f"< 5\" (closest {closest})")
+    crows = compound_rows(pairs, gcs, gcq)
+    with open(run_dir / "compound_survey_population.csv", "w", newline="") as fh:
+        wcsv = csv.DictWriter(fh, fieldnames=["cls", "z", "snr", "aux1", "aux2", "note"])
+        wcsv.writeheader()
+        wcsv.writerows(crows)
+    log(f"      wrote compound_survey_population.csv ({len(crows)} rows)")
+
     summary = dict(
         n_pairs=len(pairs),
         n_pairs_ex6_cut=sum(p["in_ex6_lens_cut"] for p in pairs),
@@ -625,6 +1009,21 @@ def main(argv=None):
 
     fig_population(pairs, arcs, gcs, run_dir)
     fig_geometry(pairs, arcs, gcs, run_dir)
+    gcq_null = gcq_null_test(gcs, fornax_qso) if (gcs and fornax_qso) else None
+    if gcq_null:
+        log(f"      GC+Q+L null test: observed {gcq_null['observed']} pairs < 5\" "
+            f"vs PA-randomised {gcq_null['null_mean']:.2f} +/- "
+            f"{gcq_null['null_std']:.2f} (p = {gcq_null['p_value']:.2f})")
+    fig_compound(pairs, gcs, run_dir, fornax_qso, gcq, gcq_null)
+    summary["compound_survey"] = {
+        "n_QL_pairs": sum(1 for r in crows if r["cls"] == "QL"),
+        "n_QGL_lenscut_pairs": sum(1 for r in crows if r["cls"] == "QGL"),
+        "n_GCL_alignments": sum(1 for r in crows if r["cls"] == "GCL"),
+        "n_fornax_qso_candidates": len(fornax_qso),
+        "n_GCQL_observed": len(gcq),
+        "GCQL_closest_sep_arcsec": gcq[0]["sep_arcsec"] if gcq else None,
+        "GCQL_null": gcq_null,
+    }
 
     with open(run_dir / "ex7_summary.json", "w") as fh:
         json.dump(summary, fh, indent=1, default=str)

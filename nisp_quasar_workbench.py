@@ -1327,13 +1327,30 @@ def _add_ne_compass(ax, wcs, shape) -> None:
         pass
 
 
+def cutout_pixel_scale_arcsec(header, wcs) -> float | None:
+    """Pixel scale of a cutout in arcsec/pixel (CD matrix, CDELT or WCS)."""
+    for key in ("CD1_1", "CDELT1"):
+        val = header.get(key)
+        if val:
+            try:
+                return abs(float(val)) * 3600.0
+            except (TypeError, ValueError):
+                pass
+    try:
+        from astropy.wcs.utils import proj_plane_pixel_scales
+        return float(np.mean(np.abs(proj_plane_pixel_scales(wcs)))) * 3600.0
+    except Exception:
+        return None
+
+
 def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
                         out_png: Path, label: str, collection: str = "VIS",
                         mark_target: bool = True,
                         stretch: str = "asinh",
                         style: str = "diagnostic",
                         mtf_mean: float = 0.2,
-                        mtf_clip: float = 99.85) -> None:
+                        mtf_clip: float = 99.85,
+                        denoise: bool = False) -> None:
     """Render a FITS cutout as a PNG with a display stretch, target marker and scale bar.
 
     Set ``mark_target=False`` for unobstructed showcase images of the object
@@ -1359,6 +1376,17 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     setting, e.g. 0.25 / 99.5, is useful when the science target must stay
     plainly visible in a wide field that also contains much brighter
     foreground objects).
+
+    ``denoise=True`` applies :func:`denoise_vis_snr_map` (noise-based sky
+    removal + PSF-matched filtering, Akhlaghi & Ichikawa 2015,
+    arXiv:1505.01664) to the pixel data *before* the display stretch. This
+    is an image-processing step on the displayed pixels -- faint extended
+    structure (arcs, lenses, low-surface-brightness envelopes) gains the
+    ~2.4x per-beam significance of the PSF-matched filter, while point
+    sources are marginally broadened; captions of denoised showcase images
+    must say so (the same convention as any published deconvolution or
+    filtering). Pass the raw render alongside whenever the morphology of
+    compact sources matters.
     """
     from astropy.wcs import WCS
     if style not in ("diagnostic", "showcase"):
@@ -1395,6 +1423,18 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     finite = np.isfinite(data)
     if finite.sum() < 10:
         raise RuntimeError("cutout image is empty (no finite pixels at this position)")
+    denoise_txt = ""
+    if denoise:
+        psf_fwhm = 0.16 if collection == "VIS" else 0.20
+        try:
+            data, _snr_map, _sig = denoise_vis_snr_map(
+                data, psf_fwhm=psf_fwhm,
+                pix_scale=cutout_pixel_scale_arcsec(header, wcs))
+            denoise_txt = " + denoised (sky + PSF-matched)"
+        except RuntimeError as exc:
+            print(f"  WARNING: denoise skipped ({exc}); rendering raw pixels",
+                  file=sys.stderr)
+    finite = np.isfinite(data)
     vmin, vmax = np.nanpercentile(data[finite], [1.0, 99.5])
     if not np.isfinite(vmin) or vmax <= vmin:
         vmin, vmax = float(np.nanmin(data)), float(np.nanmax(data))
@@ -1404,11 +1444,11 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
         stretched = mtf_display_scale(data, mean_target=mtf_mean,
                                       clip_percentile=mtf_clip)
         cb_label = f"MTF-scaled flux (mean {mtf_mean:g}, {mtf_clip:g}% clip)"
-        stretch_txt = f"MTF stretch (mean {mtf_mean:g})"
+        stretch_txt = f"MTF stretch (mean {mtf_mean:g}){denoise_txt}"
     elif stretch == "asinh":
         stretched = np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None))
         cb_label = "arcsinh(flux)"
-        stretch_txt = "asinh stretch"
+        stretch_txt = f"asinh stretch{denoise_txt}"
     else:
         raise ValueError(f"unknown stretch '{stretch}' (use 'asinh' or 'mtf')")
 
@@ -1420,21 +1460,7 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
         ax.set_xticks([]); ax.set_yticks([])
         for sp in ax.spines.values():
             sp.set_color("#bbbbbb"); sp.set_linewidth(0.8)
-    pix_scale = None
-    for key in ("CD1_1", "CDELT1"):
-        val = header.get(key)
-        if val:
-            try:
-                pix_scale = abs(float(val)) * 3600.0
-                break
-            except (TypeError, ValueError):
-                pass
-    if not pix_scale:
-        try:
-            from astropy.wcs.utils import proj_plane_pixel_scales
-            pix_scale = float(np.mean(np.abs(proj_plane_pixel_scales(wcs)))) * 3600.0
-        except Exception:
-            pix_scale = None
+    pix_scale = cutout_pixel_scale_arcsec(header, wcs)
     try:
         px, py = wcs.world_to_pixel(SkyCoord(ra_deg, dec_deg, unit="deg"))
         if mark_target and np.isfinite(px) and np.isfinite(py):
@@ -1532,10 +1558,22 @@ def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
         fetch_image_cutout(spec.ra, spec.dec, size_arcsec, mosaic, instrument, out_fits)
         render_image_cutout(out_fits, spec.ra, spec.dec, out_png, obj_label,
                             collection=instrument, mark_target=mark_target)
+        # denoised companion (sky removal + PSF-matched filter): the QA
+        # counterpart for faint-structure inspection. Rendered from the same
+        # FITS, never replacing the raw display above.
+        out_png_d = out_png.with_name(out_png.stem + "_denoised.png")
+        try:
+            render_image_cutout(out_fits, spec.ra, spec.dec, out_png_d, obj_label,
+                                collection=instrument, mark_target=mark_target,
+                                denoise=True)
+        except (RuntimeError, OSError) as exc:
+            print(f"  WARNING: denoised companion skipped: {exc}", file=sys.stderr)
+            out_png_d = None
     except (RuntimeError, OSError) as exc:
         print(f"  WARNING: cutout retrieval/render failed: {exc}", file=sys.stderr)
         return None
-    print(f"  cutout written: {out_png.name} (+ {out_fits.name})")
+    print(f"  cutout written: {out_png.name} (+ {out_fits.name}"
+          f"{', + ' + out_png_d.name if out_png_d else ''})")
     return out_png
 
 def cluster_einstein_radius_arcsec(mass_solar: float, d_lens_kpc: float,
