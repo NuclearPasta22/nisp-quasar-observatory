@@ -1,0 +1,10 @@
+system,mass_or_quantity,theta_e_arcsec,reference
+single globular cluster (mean/typical),3e5 Msun,1.09e-02,"this work (point mass @ Fornax, z_s=1)"
+single globular cluster (most massive),1e7 Msun,6.31e-02,this work
+NGC 1399 GC system (total),3402 clusters ~ 1.0e+09 Msun,n/a (system is not a single lens),this work / Dirsch+03
+NGC 6505 lens galaxy (mass inside 2.1 kpc),~2e11 Msun,2.5,O'Riordan et al. 2025
+DR1 ECLIPSE median lens,log M* = 11.39,0.85 +0.44/-0.24,Lines et al. 2026
+example-5 quasar halo (z=1.48),~3e12 h^-1 Msun (bias),1.87 (point-mass upper limit),example 05_dark_matter
+our GC-lens candidate NQO J033827.7-352721 (Part D2),~2.0e+06 Msun (from m_VIS=22.02),"0.028 (point mass; mas-scale, sub-PSF)","this work, blind search (He+18 framing)"
+our quasar-lens candidate NQO J175612.5+661110 (Part D1),"deflector z=0.763, m=18.23","0.94 (SIS sigma=220 km/s); source at 1.72""","this work, blind close-pair search"
+our massive-galaxy arc candidate NQO J175747.3+660643 (Part D3),"deflector z=0.419, m=14.75",blob r=0.83 ~ theta_E (sigma~214 km/s),"this work, blind azimuthal-subtraction arc search"

@@ -1,6 +1,6 @@
 # Worked Examples
 
-Five end-to-end walkthroughs of the pipeline in this repository, on **real
+Six end-to-end walkthroughs of the pipeline in this repository, on **real
 Euclid data** (plus one clearly-labelled synthetic lens demonstration), with
 the actual output files committed so you can see exactly what the tool
 produces before running anything.
@@ -331,15 +331,149 @@ Paper anchors: Han et al. 2019 (arXiv 1809.04196); Geach et al. 2019
 
 ---
 
+## Example 6 - Extragalactic star clusters and strong lenses in Euclid DR1 (`06_extragalactic_clusters/`)
+
+**The question:** examples 1-5 work the far end of the lensing regime
+(cosmological hosts, galaxy Einstein rings, ~3e12 h^-1 Msun haloes). This
+example works the rest of the ladder with DR1 data only - and its centrepiece
+is a **blind strong-lens search with the pipeline's own methods**: no
+confirmed-lens catalogue is used to select any showcase. The three showcase
+systems (a lens around an *entire globular cluster*, a galaxy-with-quasar
+close pair, and a massive-galaxy arc candidate) are found by the search
+itself in DR1 data, imaged in VIS with no marker covering the target, and
+labelled with OBJ_IDs + provisional IAU-style designations (prefix NQO).
+
+Five parts (full science discussion in the example README):
+
+1. **SLDE lenses x Euclid spectroscopy (literature benchmark only)** - of the
+   576 expert-graded A/B candidates from the Q1 Strong Lensing Discovery
+   Engine catalogue (Walmsley et al. 2025, arXiv:2503.15324; Zenodo 15025832),
+   483 carry an NISP spectrum whose primary SPE solution is QUASAR (the
+   "several hundred lensed AGN" predicted for DR1 by ECLIPSE, Lines et al.
+   2026, arXiv:2611.15883). Used to contextualise the blind search (fig. 09),
+   never to pick showcases.
+2. **Blind globular-cluster photometry of NGC 1399** - SExtractor-style local
+   background + local-RMS maps, matched-filter detection with the VIS PSF,
+   concentration cut calibrated on stars, control field (NGC 1404),
+   source-injection completeness inside the analysis annulus, coverage-
+   corrected radial profile and a log-normal GCLF fit: 538 GC candidates,
+   profile slope -1.1, GCLF width sigma = 1.15 +- 0.77 (Jordan+07: 1.2),
+   ~3300 clusters extrapolated to the Dirsch+03 survey radius (6450 +- 700).
+3. **Blind lens search D1 - close pairs (EDF-N)** - 21,353 deep-field quasar
+   candidates (z > 1.5) x 1,178 bright deflectors (0.2 < z < 1.0) -> 26
+   close pairs at 0.3-2.0" (More et al. 2016, arXiv:1509.06540). Flagship
+   showcase (figs. 04/05): deflector OBJ 2690522872661859732 (z = 0.763,
+   m = 18.23) + quasar candidate OBJ 2690532203661862668 (z = 6.071, S/N =
+   173) at 1.72", provisional NQO J175612.5+661110; honestly framed (SIS
+   theta_E = 0.94" for sigma = 220 km/s, so the source sits outside it), and
+   the RGS band contains no strong line at these SPE z - stated, not
+   overclaimed.
+4. **Blind lens search D2/D3 - a GC lens and an arc candidate** - the 538 GCs
+   x extended sources give 299 alignments < 2.5"; flagship: a m_VIS = 22.02
+   (~2.0e6 Msun) globular cluster, NQO J033827.7-352721, with an extended
+   m = 24.50 source 1.04" away (fig. 03) - the lens is visible, while its
+   theta_E = 0.028" is mas-scale (He et al. 2018, arXiv:1707.01849). The arc
+   search (azimuthal-subtraction + tangential-blob detection, Gavazzi+14
+   arXiv:1404.4409; Jacobs+19 arXiv:1902.07071) over 13 bright EDF-N fields
+   gives 9 candidates; flagship OBJ 2694469876661119153 (z = 0.419,
+   NQO J175747.3+660643): tangential blob at r = 0.83" ~ theta_E for
+   sigma ~ 214 km/s (fig. 06, unconfirmed candidate).
+5. **The lensing regime and the M_GC-M_halo check** - theta_E vs mass from
+   10^5 Msun clusters through NGC 6505 (O'Riordan et al. 2025,
+   arXiv:2502.06505) and the ECLIPSE median (0.85") to the example-5 quasar
+   halo (3e12 h^-1 Msun at z=1.48 -> 1.87"); M_GC/M_halo ~ 1e-4 for NGC 1399
+   vs the Harris et al. 2017 (arXiv:1707.03632) ratio 4.4e-5, within the
+   extrapolation uncertainty.
+
+```bash
+python examples/06_extragalactic_clusters/make_extragalactic_demo.py --run-dir <dir>
+```
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `01_ngc1399_vis_field.png` | unobstructed 260" DR1 VIS field: NGC 1399 and its GC swarm (no marker overlay) |
+| `02_gc_population.png` | blind GC radial profile + injection completeness + GCLF fit vs the Jordan+07 expectation |
+| `03_gclens_vis.png` | the globular-cluster lens candidate + its extended background source, unobstructed (NQO J033827.7-352721) |
+| `04_quasarlens_vis.png` | the galaxy + z = 6.07 quasar candidate close pair at 1.72", unobstructed (NQO J175612.5+661110) |
+| `05_quasarlens_spectra.png` | NISP RGS spectra of both pair components (in-band non-verification caveat stated) |
+| `06_galaxylens_vis.png` | raw VIS + azimuthal residual of the arc candidate (NQO J175747.3+660643) |
+| `07_lens_search_statistics.png` | blind-search statistics: pair separations, arc blobs, GC alignments |
+| `08_lensing_regime.png` | theta_E vs lens mass across 8 decades, with the three showcase systems marked |
+| `09_lens_sample_statistics.png` | SLDE literature benchmark vs the blind-search yield |
+| `lens_search_close_pairs.csv` | D1: 26 galaxy-quasar close pairs |
+| `lens_search_gc_alignments.csv` | D2: nearest 50 of 299 GC x extended-source alignments |
+| `lens_search_arc_candidates.csv` | D3: 9 arc candidates from 13 searched fields |
+| `gc_candidates_ngc1399.csv` | the blind GC candidate catalogue |
+| `lensing_comparison.csv` | the mass ladder: single GC -> GC system -> NGC 6505 -> ECLIPSE median -> example-5 halo + our three candidates |
+
+Paper anchors: Walmsley et al. 2025 (arXiv:2503.15324); Lines et al. 2026
+(arXiv:2611.15883); O'Riordan et al. 2025 (arXiv:2502.06505); More et al.
+2016 (arXiv:1509.06540); Gavazzi et al. 2014 (arXiv:1404.4409); Jacobs et al.
+2019 (arXiv:1902.07071); He et al. 2018 (arXiv:1707.01849); Harris et al.
+2017 (arXiv:1707.03632); Dirsch et al. 2003 (arXiv:astro-ph/0301223);
+Jordan et al. 2007 (ApJS 169, 213); Blakeslee et al. 2009 (ApJ 694, 556);
+Bertin & Arnouts 1996 (A&AS 117, 393).
+## Example 7 - Lens SNR survey: the example-4 methodology applied to lenses (`07_lens_snr_survey/`)
+
+**The question:** example 4 established *how well Euclid actually measures
+quasars*; example 6 found three classes of lens systems blind in DR1 data.
+This example closes the loop - it runs the **example-4 methodology (stratified
+population -> catalogue S/N -> workbench re-measurement -> sensitivity ladder)
+on the three lens classes**, and adds the VIS noise-reduction step that arc
+searches are built on. Full methodology in the example README.
+
+The three populations come from example 6's own blind searches (no
+confirmed-lens catalogue is used): **Q** = 841 galaxy-quasar pairs < 5" from
+the DR1 deep-field cross-match (source-quasar ESA SPE continuum S/N vs z_s);
+**G** = 10 arc-search residual candidates from 13 bright EDF-N fields (blob
+S/N vs deflector z, 8-sigma threshold); **C** = 1,282 blind GC candidates
+around NGC 1399 (per-cluster photometric lensing signal (mu-1).S/N_src with
+mu-1 ~ (theta_E/beta)^2).
+
+```bash
+python examples/07_lens_snr_survey/make_lens_snr_survey.py --run-dir <dir>
+```
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `lens_snr_population.png` | (a) class-Q source S/N vs z_s with binned median + 16-84% bands and the example-6 lens cut; (b) class-G blob S/N vs z (8-sigma line); (c) class-C photometric lensing S/N vs m_VIS - every candidate far below 3 sigma |
+| `lens_geometry_guide.png` | (a) separation vs SIS theta_E with the sep = 2 theta_E and sep = theta_E loci; (b) the resolution wall: theta_E of the three classes against the 0.16" VIS PSF |
+| `vis_denoise_qc.png` | flagship arc field raw vs PSF-matched significance map (2.41x per-beam gain), arc-search annulus marked |
+| `lens_snr_population.csv` | the three-class population table |
+| `lens_spectra_remeasure.csv` | workbench per-bin S/N of the flagship NISP spectra (z = 6.071 source: 10.6/bin; arc deflector z = 0.419: 19.9/bin; pair deflector: non-detection, recorded) |
+| `pair_population.csv` | committed class-Q fallback (841 pairs) |
+
+Headline: class Q is **source-limited** (S/N falls with z_s as in example 4;
+by z > 5 the lens evidence must be geometric), class G is **detection-limited**
+(all blobs > 8 sigma, radii imply sigma_SIS ~ 200-250 km/s), and class C is
+**unreachable per object, reachable in aggregate** (brightest GC: ~0.03 sigma
+photometric, ~0.1 mas astrometric - the quantitative case for GC-lens
+stacking, He et al. 2018, arXiv:1707.01849). The VIS denoising step follows
+the classical recipe - sigma-clipped noise-based sky (Akhlaghi & Ichikawa
+2015, arXiv:1505.01664) + a Gaussian filter matched to the 0.16" VIS PSF with
+exact noise propagation - implemented as
+`nisp_quasar_workbench.denoise_vis_snr_map`.
+
+Paper anchors: McCracken et al. 2025 (arXiv:2503.15303); Le Brun et al. 2025
+(arXiv:2503.15308); Gabarra et al. 2023 (A&A 676, A34); Akhlaghi & Ichikawa
+2015 (arXiv:1505.01664); Jimenez Munoz et al. 2021 (arXiv:2104.12752); He et
+al. 2018 (arXiv:1707.01849); Walmsley et al. 2025 (arXiv:2503.15324).
+
 ## Reproducing from scratch
 
 ```bash
 git clone https://github.com/aGnRechter22/nisp-quasar-observatory
 cd nisp-quasar-observatory
 pip install -r requirements_nisp.txt
-# then the commands above; Examples 1, 2, 4 and 5 need network access to
+# then the commands above; Examples 1, 2, 4, 5 and 6 need network access to
 # eas.esac.esa.int (TAP + cutout + spectrum services) and, for Example 5,
-# the ESA Planck archive (lensing products, downloaded once and cached)
+# the ESA Planck archive (lensing products, downloaded once and cached);
+# Example 7 runs offline (committed catalogues) and downloads only the
+# flagship spectra + one VIS cutout when run in full
 ```
 
 See the top-level README for the full feature documentation,

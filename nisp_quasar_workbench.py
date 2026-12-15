@@ -65,6 +65,7 @@ import math
 import os
 import re
 import sys
+import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1205,16 +1206,192 @@ def fetch_image_cutout(ra_deg: float, dec_deg: float, radius_arcsec: float,
     return out_fits
 
 
+def mtf_display_scale(data: np.ndarray, mean_target: float = 0.2,
+                      clip_percentile: float = 99.85) -> np.ndarray:
+    """Midtone-transfer-function (MTF) display scaling of a cutout.
+
+    This is the cutout-display convention of the Euclid Q1 Strong Lensing
+    Discovery Engine (Walmsley et al. 2025, arXiv:2503.15324; SLDE F,
+    arXiv:2603.28580): apply a 99.85th-percentile clip to suppress outlier
+    flux values, normalise to [0, 1], then apply the midtone transfer
+    function MTF(x) = (m - 1) x / ((2 m - 1) x - m) with the stretch factor
+    m solved by bisection so that the mean scaled value equals
+    ``mean_target`` (the SLDE choice is 0.2).  MTF(0)=0, MTF(1)=1 and
+    MTF(m)=1/2, so the transform boosts the midtones: faint structure
+    (e.g. globular clusters around a bright cD galaxy, or a lensed arc
+    next to a massive deflector) stays visible against the dark sky even
+    when the central core dominates the pixel histogram.
+    """
+    finite = np.isfinite(data)
+    if finite.sum() < 10:
+        raise RuntimeError("cutout image is empty (no finite pixels)")
+    hi = float(np.nanpercentile(data[finite], clip_percentile))
+    if not np.isfinite(hi) or hi <= 0:
+        hi = float(np.nanmax(data[finite]))
+    if not np.isfinite(hi) or hi <= 0:
+        raise RuntimeError("cutout has no positive flux to scale")
+    x = np.clip(data, 0.0, hi) / hi
+    x[~finite] = 0.0
+    lo, up = 0.005, 0.995
+    y = x
+    for _ in range(64):
+        m = 0.5 * (lo + up)
+        y = ((m - 1.0) * x) / (((2.0 * m - 1.0) * x) - m)
+        if float(y[finite].mean()) > mean_target:
+            lo = m          # output too bright -> increase the stretch factor
+        else:
+            up = m
+    return np.clip(y, 0.0, 1.0)
+
+
+def denoise_vis_snr_map(data: np.ndarray, pix_scale: float = 0.1,
+                        psf_fwhm: float = 0.16,
+                        valid: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, float]:
+    """Noise-reduced image + calibrated per-pixel significance map of a cutout.
+
+    Three classical steps (numpy/scipy/astropy only):
+
+      1. **Noise-based sky removal**: sigma-clipped background median and
+         standard deviation (the "noise-based" sky of NoiseChisel;
+         Akhlaghi & Ichikawa 2015, arXiv:1505.01664).
+      2. **PSF-matched smoothing**: a Gaussian kernel at the instrument PSF
+         FWHM (Euclid Q1 VIS stacked images: FWHM = 0.16\"; McCracken et
+         al. 2025, arXiv:2503.15303).  Convolving with a kernel matched to
+         the profile of the features being sought (compact arcs, cluster
+         outskirts, lensed images) maximises their signal-to-noise per
+         resolution element; pixels are normalised by the kernel response
+         to the validity mask so edges do not dip.
+      3. **Noise propagation**: the pixel noise is scaled by the exact
+         kernel weight sqrt(sum k^2), so the returned map is a per-pixel
+         significance in sigma.
+
+    Caveat (honest by construction): the dither-stacked MER frames have
+    weakly correlated pixel noise, which is not modelled here (for the
+    correlation treatment in the Euclid detectors see Jimenez Munoz et al.
+    2021, arXiv:2104.12752).  The SNR map is therefore a detection/QC and
+    display product, not a photometric uncertainty substitute.
+
+    Returns ``(denoised, snr_map, sigma_pix)`` where ``denoised`` is the
+    sky-subtracted, PSF-matched image in flux units and ``sigma_pix`` is the
+    per-pixel sky noise before smoothing.
+    """
+    from scipy.ndimage import gaussian_filter
+    from astropy.stats import sigma_clipped_stats
+    x = np.asarray(data, dtype=float)
+    if valid is None:
+        valid = np.isfinite(x)
+    else:
+        valid = np.asarray(valid, bool) & np.isfinite(x)
+    if valid.sum() < 50:
+        raise RuntimeError("denoise_vis_snr_map: too few valid pixels")
+    _, med, sig = sigma_clipped_stats(x[valid], sigma=3.0, maxiters=5)
+    sub = np.where(valid, x - med, 0.0)
+    sigma_k = float(psf_fwhm) / 2.354820045 / float(pix_scale)
+    if sigma_k <= 0.05:
+        sigma_k = 0.5
+    w = gaussian_filter(valid.astype(float), sigma_k, mode="constant", cval=0.0)
+    sm = gaussian_filter(sub, sigma_k, mode="constant", cval=0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        denoised = np.where(w > 0.2, sm / np.maximum(w, 1e-6), 0.0)
+    # exact kernel weight: sum of squared 2-D kernel = (sum k1^2)^2
+    r = int(4.0 * sigma_k + 0.5)
+    g1 = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma_k) ** 2)
+    g1 /= g1.sum()
+    sum_k2 = float((g1 ** 2).sum()) ** 2
+    sigma_sm = float(sig) * math.sqrt(sum_k2)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        snr = np.where((w > 0.2) & (sigma_sm > 0), denoised / sigma_sm, 0.0)
+    return denoised, snr, float(sig)
+
+
+def _add_ne_compass(ax, wcs, shape) -> None:
+    """Small North-East compass in the top-right corner of a showcase image."""
+    try:
+        ny, nx = shape
+        cx, cy = 0.90 * nx, 0.90 * ny
+        L = 0.055 * min(nx, ny)
+        ra0, dec0 = wcs.wcs_pix2world(cx, cy, 0)
+        ra_n, dec_n = wcs.wcs_pix2world(cx, cy + L, 0)
+        ra_e, dec_e = wcs.wcs_pix2world(cx + L, cy, 0)
+        dra_n = (ra_n - ra0) * math.cos(math.radians(dec0))
+        dra_e = (ra_e - ra0) * math.cos(math.radians(dec0))
+        ang_n = math.degrees(math.atan2(dec_n - dec0, dra_n))
+        ang_e = math.degrees(math.atan2(dec_e - dec0, dra_e))
+        for ang, lbl in ((ang_n, "N"), (ang_e, "E")):
+            dx, dy = L * math.cos(math.radians(ang)), L * math.sin(math.radians(ang))
+            ax.annotate("", xy=(cx + dx, cy + dy), xytext=(cx, cy),
+                        arrowprops=dict(arrowstyle="->", color="white", lw=1.3))
+            ax.text(cx + 1.28 * dx, cy + 1.28 * dy, lbl, color="white",
+                    fontsize=9, ha="center", va="center")
+    except Exception:
+        pass
+
+
 def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
-                        out_png: Path, label: str, collection: str = "VIS") -> None:
-    """Render a FITS cutout as a PNG with an asinh stretch, target marker and scale bar."""
+                        out_png: Path, label: str, collection: str = "VIS",
+                        mark_target: bool = True,
+                        stretch: str = "asinh",
+                        style: str = "diagnostic",
+                        mtf_mean: float = 0.2,
+                        mtf_clip: float = 99.85) -> None:
+    """Render a FITS cutout as a PNG with a display stretch, target marker and scale bar.
+
+    Set ``mark_target=False`` for unobstructed showcase images of the object
+    itself (e.g. a strong lens): the overlay marker would otherwise sit on top
+    of the feature of interest.
+
+    ``style`` selects the layout: ``"diagnostic"`` (the historical workbench
+    default: pixel axes, colour bar, coordinate title -- for pipeline QA) or
+    ``"showcase"`` (journal presentation: clean borderless frame, scale bar,
+    North-East compass, and a thin caption strip *below* the image; no pixel
+    axes, no colour bar, no coordinates burned into the sky image -- the
+    convention of Nature, A+A and RAS showcase figures, where display details
+    belong in the caption, not on the image).
+
+    ``stretch`` selects the display scaling: ``"asinh"`` (the historical
+    workbench default, percentile-clipped asinh) or ``"mtf"``, the Euclid
+    Q1 Strong Lensing Discovery Engine midtone-transfer-function scaling
+    (see :func:`mtf_display_scale`); use ``"mtf"`` for publication-grade
+    VIS showcase images of faint structure around bright lenses.
+
+    ``mtf_mean`` and ``mtf_clip`` tune :func:`mtf_display_scale` when
+    ``stretch="mtf"`` (SLDE defaults 0.2 / 99.85; a slightly brighter
+    setting, e.g. 0.25 / 99.5, is useful when the science target must stay
+    plainly visible in a wide field that also contains much brighter
+    foreground objects).
+    """
     from astropy.wcs import WCS
+    if style not in ("diagnostic", "showcase"):
+        raise ValueError(f"unknown style '{style}' (use 'diagnostic' or 'showcase')")
+    show = (style == "showcase")
     with fits.open(fits_path) as hdul:
         hdu = next((h for h in hdul if h.data is not None and getattr(h.data, "ndim", 0) == 2), None)
         if hdu is None:
             raise RuntimeError("cutout FITS contains no 2-D image HDU")
         data = np.asarray(hdu.data, dtype=float)
         header = hdu.header.copy()
+    wcs = WCS(header)
+    if show:
+        # journal showcase: the target must sit at the centre of the frame.
+        # Archive cutouts can come back mosaic-clipped and off-centre, so
+        # crop to the largest target-centred square that fits inside.
+        try:
+            tpx, tpy = wcs.world_to_pixel(SkyCoord(ra_deg, dec_deg, unit="deg"))
+        except Exception:
+            tpx = tpy = None
+        if tpx is not None and np.isfinite(tpx) and np.isfinite(tpy):
+            ny, nx = data.shape
+            tpx_f, tpy_f = float(np.asarray(tpx).reshape(-1)[0]), float(np.asarray(tpy).reshape(-1)[0])
+            if 0 <= tpx_f < nx and 0 <= tpy_f < ny:
+                half = int(min(tpx_f, tpy_f, nx - 1 - tpx_f, ny - 1 - tpy_f))
+                if half >= 50:
+                    cx0, cy0 = int(round(tpx_f)), int(round(tpy_f))
+                    data = data[cy0 - half:cy0 + half + 1, cx0 - half:cx0 + half + 1]
+                    if header.get("CRPIX1") is not None:
+                        header["CRPIX1"] = float(header["CRPIX1"]) - cx0 + half
+                    if header.get("CRPIX2") is not None:
+                        header["CRPIX2"] = float(header["CRPIX2"]) - cy0 + half
+                    wcs = WCS(header)
     finite = np.isfinite(data)
     if finite.sum() < 10:
         raise RuntimeError("cutout image is empty (no finite pixels at this position)")
@@ -1223,20 +1400,44 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
         vmin, vmax = float(np.nanmin(data)), float(np.nanmax(data))
     if vmax <= vmin:
         raise RuntimeError("cutout image has no usable contrast")
-    stretched = np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None))
+    if stretch == "mtf":
+        stretched = mtf_display_scale(data, mean_target=mtf_mean,
+                                      clip_percentile=mtf_clip)
+        cb_label = f"MTF-scaled flux (mean {mtf_mean:g}, {mtf_clip:g}% clip)"
+        stretch_txt = f"MTF stretch (mean {mtf_mean:g})"
+    elif stretch == "asinh":
+        stretched = np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None))
+        cb_label = "arcsinh(flux)"
+        stretch_txt = "asinh stretch"
+    else:
+        raise ValueError(f"unknown stretch '{stretch}' (use 'asinh' or 'mtf')")
 
-    fig, ax = plt.subplots(figsize=(6.4, 6.4))
+    fig_w, fig_h = (6.4, 7.0) if show else (6.4, 6.4)
+    fig = plt.figure(figsize=(fig_w, fig_h))
+    ax = fig.add_axes([0.06, 0.30 if show else 0.11, 0.88, 0.66 if show else 0.84])
     im = ax.imshow(stretched, origin="lower", cmap="gray", aspect="equal")
-    wcs = WCS(header)
+    if show:
+        ax.set_xticks([]); ax.set_yticks([])
+        for sp in ax.spines.values():
+            sp.set_color("#bbbbbb"); sp.set_linewidth(0.8)
     pix_scale = None
     for key in ("CD1_1", "CDELT1"):
         val = header.get(key)
         if val:
-            pix_scale = abs(float(val)) * 3600.0
-            break
+            try:
+                pix_scale = abs(float(val)) * 3600.0
+                break
+            except (TypeError, ValueError):
+                pass
+    if not pix_scale:
+        try:
+            from astropy.wcs.utils import proj_plane_pixel_scales
+            pix_scale = float(np.mean(np.abs(proj_plane_pixel_scales(wcs)))) * 3600.0
+        except Exception:
+            pix_scale = None
     try:
         px, py = wcs.world_to_pixel(SkyCoord(ra_deg, dec_deg, unit="deg"))
-        if np.isfinite(px) and np.isfinite(py):
+        if mark_target and np.isfinite(px) and np.isfinite(py):
             ax.plot(px, py, marker="o", markersize=14, markerfacecolor="none",
                     markeredgecolor="#33ff88", markeredgewidth=1.4)
             ax.plot([px], [py], marker="+", color="#33ff88", markersize=6, markeredgewidth=1.2)
@@ -1252,18 +1453,46 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
                 color="white", ha="center", va="bottom", fontsize=10)
         ax.text(0.98, 0.04, f"{pix_scale:.2f}\u2033/px", color="white", ha="right", va="bottom",
                 fontsize=8, transform=ax.transAxes)
-    ax.set_title(f"{collection} cutout \u2014 {label}\n"
-                 f"RA={ra_deg:.6f}\u00b0 Dec={dec_deg:+.6f}\u00b0 (asinh stretch)", fontsize=9)
-    ax.set_xlabel("x [px]")
-    ax.set_ylabel("y [px]")
-    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="arcsinh(flux)")
-    fig.tight_layout()
+    if show:
+        # caption strip below the image: the journal-figure convention.
+        # Wrapped so a long label can never run off the page, and the
+        # technical line degrades gracefully if the pixel scale is unknown.
+        title_line = f"Euclid {collection} \u2014 {label}"
+        cap_lines = textwrap.wrap(title_line, width=66) or [title_line]
+        y_cap = 0.205
+        for i, ln in enumerate(cap_lines[:3]):
+            fig.text(0.06, y_cap - 0.048 * i, ln, fontsize=10,
+                     color="#212121", va="top")
+        tech = ([f"{pix_scale:.2f}\u2033/px"] if pix_scale else []) + \
+            [stretch_txt, f"RA={ra_deg:.5f}\u00b0 Dec={dec_deg:+.5f}\u00b0"]
+        fig.text(0.06, y_cap - 0.048 * min(len(cap_lines), 3) - 0.012,
+                 " \u00b7 ".join(tech), fontsize=8, color="#555555", va="top")
+        # scale bar, bottom-left inside the frame
+        if pix_scale and pix_scale > 0:
+            bar_arcsec = 2.0 if data.shape[1] * pix_scale < 60 else 10.0
+            bar_pix = bar_arcsec / pix_scale
+            x0, y0 = 0.07 * data.shape[1], 0.07 * data.shape[0]
+            ax.plot([x0, x0 + bar_pix], [y0, y0], color="white", lw=2.2)
+            ax.text(x0 + bar_pix / 2.0, y0 + 0.018 * data.shape[0],
+                    f"{bar_arcsec:.0f}\u2033", color="white", ha="center",
+                    va="bottom", fontsize=10)
+            # North-East compass, top-right inside the frame
+            _add_ne_compass(ax, wcs, data.shape)
+    else:
+        ax.set_title(f"{collection} cutout \u2014 {label}\n"
+                     f"RA={ra_deg:.6f}\u00b0 Dec={dec_deg:+.6f}\u00b0 ({stretch_txt})",
+                     fontsize=9)
+        ax.set_xlabel("x [px]")
+        ax.set_ylabel("y [px]")
+        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label=cb_label)
+        fig.tight_layout()
     fig.savefig(out_png, dpi=150)
     plt.close(fig)
 
 
 def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
-                     size_arcsec: float, instrument: str, obj_label: str) -> Path | None:
+                     size_arcsec: float, instrument: str, obj_label: str,
+                     mark_target: bool = True) -> Path | None:
     """End-to-end: find the mosaic, fetch the cutout, render the PNG.
 
     Returns the PNG path, or None with a printed reason when no image covers
@@ -1301,15 +1530,59 @@ def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
     out_png = output_dir / f"vis_cutout.png" if instrument == "VIS" else output_dir / f"{instrument.lower()}_cutout.png"
     try:
         fetch_image_cutout(spec.ra, spec.dec, size_arcsec, mosaic, instrument, out_fits)
-        render_image_cutout(out_fits, spec.ra, spec.dec, out_png, obj_label, collection=instrument)
+        render_image_cutout(out_fits, spec.ra, spec.dec, out_png, obj_label,
+                            collection=instrument, mark_target=mark_target)
     except (RuntimeError, OSError) as exc:
         print(f"  WARNING: cutout retrieval/render failed: {exc}", file=sys.stderr)
         return None
     print(f"  cutout written: {out_png.name} (+ {out_fits.name})")
     return out_png
 
+def cluster_einstein_radius_arcsec(mass_solar: float, d_lens_kpc: float,
+                                   d_source_kpc: float = float("inf")) -> float:
+    """Einstein radius of a point-mass lens in arcseconds.
+
+    theta_E = sqrt( (4GM/c^2) * D_ls / (D_l * D_s) ); 4GM/c^2 = 5.906 km per
+    solar mass. d_source_kpc=inf (far background) gives the sqrt(4GM/(c^2 D_l))
+    limit. This single formula spans the whole comparison chain of example 6:
+    ~10^6 Msun star clusters at ~8 kpc, the 2.5" NGC 6505 lens at 178 Mpc, and
+    the ~10^12 Msun quasar-host haloes of example 5 at z~1.5.
+    """
+    four_gm_over_c2_km = 5.906 * float(mass_solar)            # km
+    d_l_km = float(d_lens_kpc) * 3.0856776e16                  # kpc -> km
+    if not np.isfinite(d_source_kpc):
+        return float(np.degrees(np.sqrt(four_gm_over_c2_km / d_l_km)) * 3600.0)
+    d_s_km = float(d_source_kpc) * 3.0856776e16
+    d_ls_km = d_s_km - d_l_km
+    if d_ls_km <= 0:
+        return 0.0
+    theta_rad = np.sqrt(four_gm_over_c2_km * d_ls_km / (d_l_km * d_s_km))
+    return float(np.degrees(theta_rad) * 3600.0)
+
+
+def iau_style_designation(ra_deg: float, dec_deg: float,
+                          prefix: str = "NQO") -> str:
+    """Provisional designation in IAU style: <prefix> JHHMMSS.s+DDMMSS.
+
+    The 'NQO' prefix stands for the NISP-Quasar-Observatory examples; per IAU
+    conventions a designation only becomes official after registration with
+    the IAU, so these are explicitly *provisional* catalogue names.
+    """
+    ra_h = ra_deg / 15.0
+    h = int(ra_h)
+    m = int((ra_h - h) * 60)
+    s = (ra_h - h - m / 60.0) * 3600.0
+    dec_d = int(abs(dec_deg))
+    dec_m = int((abs(dec_deg) - dec_d) * 60)
+    dec_s = (abs(dec_deg) - dec_d - dec_m / 60.0) * 3600.0
+    sign = "+" if dec_deg >= 0 else "-"
+    return (f"{prefix} J{h:02d}{m:02d}{s:04.1f}"
+            f"{sign}{dec_d:02d}{dec_m:02d}{dec_s:02.0f}")
+
+
 # --------------------------------------------------------------------------- #
 # SNR(z) population survey + instrument-limits guide (--snr-survey)            #
+
 # Grounded in: Euclid Q1 SPE (Le Brun et al. 2025, arXiv 2503.15308;           #
 # red grism 1206-1892 nm, R~500, H_E<22.5 extraction, Halpha flux limit        #
 # 2e-16 erg/s/cm2, 89% success in 0.9<z<1.8); Gabarra et al. 2023 (A&A 676,    #
@@ -3895,6 +4168,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cutout-instrument", default="VIS",
                         choices=["VIS", "NISP"],
                         help="Instrument for the cutout image (default VIS)")
+    parser.add_argument("--no-target-marker", action="store_true",
+                        help="Render the cutout without the green target overlay so the "
+                             "object itself is unobstructed (recommended for strong lenses "
+                             "and other showcase images; coordinates are still in the title)")
     parser.add_argument("--out", default="nisp_quasar_output", help="Output directory")
     args = parser.parse_args(argv)
 
@@ -4025,7 +4302,8 @@ def main(argv: list[str] | None = None) -> int:
             target.ra, target.dec = float(args.cutout_ra), float(args.cutout_dec)
             label += f" (centered on RA={target.ra:.5f} Dec={target.dec:+.5f})"
         cutout_png = run_image_cutout(target, output_dir, args.release,
-                                      args.cutout_size, args.cutout_instrument, label)
+                                      args.cutout_size, args.cutout_instrument, label,
+                                      mark_target=not args.no_target_marker)
 
     peaks_by_spec = []
     all_peaks = []
