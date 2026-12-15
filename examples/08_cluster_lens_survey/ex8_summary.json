@@ -1,0 +1,17 @@
+{
+ "n_clusters": 20,
+ "n_massive": 11,
+ "fields": [
+  "Fornax",
+  "EDF-S",
+  "EDF-N"
+ ],
+ "n_field_qsos": 56176,
+ "n_cluster_field_qsos": 22868,
+ "n_background_alignments": 40856,
+ "mbh": {
+  "n_measured": 6,
+  "n_ultramassive": 1,
+  "max_mbh_obs": 23265000000.0
+ }
+}

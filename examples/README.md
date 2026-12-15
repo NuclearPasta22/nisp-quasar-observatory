@@ -479,6 +479,58 @@ Paper anchors: McCracken et al. 2025 (arXiv:2503.15303); Le Brun et al. 2025
 2015 (arXiv:1505.01664); Jimenez Munoz et al. 2021 (arXiv:2104.12752); He et
 al. 2018 (arXiv:1707.01849); Walmsley et al. 2025 (arXiv:2503.15324).
 
+## Example 8 - Galaxy-cluster lens survey: spectroscopic clusters, magnification, and the ultramassive-quasar search (`08_cluster_lens_survey/`)
+
+**The question:** examples 6-7 went down the deflector mass function
+(galaxies, globular clusters). Example 8 goes back up, to the deflectors that
+dominate the strong-lensing optical depth: galaxy clusters. It builds a
+cluster catalogue blind from the DR1 spectroscopic catalogues (no cluster
+input catalogue, no confirmed-lens selection), measures halo masses, cross-
+matches every background quasar candidate onto every halo, and uses the
+alignments twice - as the sixth compound class of the SNR(z) survey and as
+the geometric magnification prior for the ultramassive-quasar search.
+Full methodology in the example README.
+
+The pipeline: FoF in overlapping redshift slices (900 km/s, 0.40 Mpc link
+with percolation control in the dense EDF-N deep field), biweight sigma_v,
+M200 from Evrard et al. 2008 (arXiv:0805.2416), r200 from Carlberg et al.
+1997 (astro-ph/9706015), SIS theta_E and mu per alignment; then the top-20
+Mg II-band quasars (3.5 < z < 5.7) get single-epoch M_BH from their real RGS
+spectra (Vestergaard & Osmer 2009, arXiv:0904.4692) with the cluster
+magnification bounding the intrinsic mass to [M/sqrt(8), M] (Saturni et al.
+2016, arXiv:1512.03195). The six-class summary figure follows the
+per-population grid style of Smethurst et al. 2015 (arXiv:1501.05955).
+
+```bash
+python examples/08_cluster_lens_survey/make_cluster_lens_survey.py --run-dir <dir>
+# or fully offline from the committed catalogues:
+python examples/08_cluster_lens_survey/make_cluster_lens_survey.py --run-dir <dir> --no-download
+```
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `cluster_population.png` | FoF membership vs z (colour sigma_v), M200 vs z with the Evrard calibrations, theta_E(z_s=2) vs the VIS PSF, and the surface density vs the Bergamini+25 Q1 strong-lensing-cluster yield (arXiv:2503.15330) |
+| `background_qso_magnification.png` | the alignment plane mu vs theta/theta_E, SNR(z_s) of cluster-field vs field quasars, the mu pile-up, counts vs theta_E |
+| `mbh_ultramassive.png` | single-epoch M_BH vs z with the sqrt(mu) envelope and the 1e10 Msun ultramassive line; the virial plane |
+| `six_class_snr.png` | the six compound classes (ex-7 five + cluster lens) in one SNR(z_s) grid |
+| `cluster_lens_showcase.png` (+`_diagnostic`) | wide, centred, denoised VIS cutout of the strongest cluster lens, NQO CL J055543.0-445011 (theta_E = 9.84" at z_s = 2); circle only on the diagnostic |
+| `cluster_candidates.csv` | the 20-cluster catalogue |
+| `field_qso_snr_sample.csv` | committed fallback (5,000 of 56,176 field quasars) |
+| `mbh_ultramassive.csv` | the Mg II M_BH table (6 measured, 1 ultramassive at 2.3e10 Msun) |
+| `bergamini_q1_cluster_lenses.csv` | number-density benchmark excerpt (14 unique P_lens = 1 rows) |
+| `ex8_summary.json` | survey summary |
+
+Headline: 20 spectroscopic cluster candidates (z = 0.06-0.99, median M200 =
+1.1e14 Msun, 11 above 1e14), 40,856 cluster-quasar alignments, and one
+ultramassive candidate - OBJ -546056330354136604 (z = 4.134) at M_BH =
+2.3e10 Msun (recorded caveat: FWHM = 12,909 km/s extrapolates the single-
+epoch calibration; candidate, not confirmation). The blind cluster number
+density (~27 deg^-2 for sigma_v > 120 km/s) sits two orders of magnitude
+above the strong-lensing-selected yield of Bergamini et al. 2025 - strong
+lensing is a rare projection of the halo population, not a separate one.
+
 ## Reproducing from scratch
 
 ```bash
