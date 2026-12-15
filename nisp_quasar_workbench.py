@@ -1244,6 +1244,66 @@ def mtf_display_scale(data: np.ndarray, mean_target: float = 0.2,
     return np.clip(y, 0.0, 1.0)
 
 
+def denoise_vis_snr_map(data: np.ndarray, pix_scale: float = 0.1,
+                        psf_fwhm: float = 0.16,
+                        valid: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, float]:
+    """Noise-reduced image + calibrated per-pixel significance map of a cutout.
+
+    Three classical steps (numpy/scipy/astropy only):
+
+      1. **Noise-based sky removal**: sigma-clipped background median and
+         standard deviation (the "noise-based" sky of NoiseChisel;
+         Akhlaghi & Ichikawa 2015, arXiv:1505.01664).
+      2. **PSF-matched smoothing**: a Gaussian kernel at the instrument PSF
+         FWHM (Euclid Q1 VIS stacked images: FWHM = 0.16\"; McCracken et
+         al. 2025, arXiv:2503.15303).  Convolving with a kernel matched to
+         the profile of the features being sought (compact arcs, cluster
+         outskirts, lensed images) maximises their signal-to-noise per
+         resolution element; pixels are normalised by the kernel response
+         to the validity mask so edges do not dip.
+      3. **Noise propagation**: the pixel noise is scaled by the exact
+         kernel weight sqrt(sum k^2), so the returned map is a per-pixel
+         significance in sigma.
+
+    Caveat (honest by construction): the dither-stacked MER frames have
+    weakly correlated pixel noise, which is not modelled here (for the
+    correlation treatment in the Euclid detectors see Jimenez Munoz et al.
+    2021, arXiv:2104.12752).  The SNR map is therefore a detection/QC and
+    display product, not a photometric uncertainty substitute.
+
+    Returns ``(denoised, snr_map, sigma_pix)`` where ``denoised`` is the
+    sky-subtracted, PSF-matched image in flux units and ``sigma_pix`` is the
+    per-pixel sky noise before smoothing.
+    """
+    from scipy.ndimage import gaussian_filter
+    from astropy.stats import sigma_clipped_stats
+    x = np.asarray(data, dtype=float)
+    if valid is None:
+        valid = np.isfinite(x)
+    else:
+        valid = np.asarray(valid, bool) & np.isfinite(x)
+    if valid.sum() < 50:
+        raise RuntimeError("denoise_vis_snr_map: too few valid pixels")
+    _, med, sig = sigma_clipped_stats(x[valid], sigma=3.0, maxiters=5)
+    sub = np.where(valid, x - med, 0.0)
+    sigma_k = float(psf_fwhm) / 2.354820045 / float(pix_scale)
+    if sigma_k <= 0.05:
+        sigma_k = 0.5
+    w = gaussian_filter(valid.astype(float), sigma_k, mode="constant", cval=0.0)
+    sm = gaussian_filter(sub, sigma_k, mode="constant", cval=0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        denoised = np.where(w > 0.2, sm / np.maximum(w, 1e-6), 0.0)
+    # exact kernel weight: sum of squared 2-D kernel = (sum k1^2)^2
+    r = int(4.0 * sigma_k + 0.5)
+    g1 = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma_k) ** 2)
+    g1 /= g1.sum()
+    sum_k2 = float((g1 ** 2).sum()) ** 2
+    sigma_sm = float(sig) * math.sqrt(sum_k2)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        snr = np.where((w > 0.2) & (sigma_sm > 0), denoised / sigma_sm, 0.0)
+    return denoised, snr, float(sig)
+
+
 def _add_ne_compass(ax, wcs, shape) -> None:
     """Small North-East compass in the top-right corner of a showcase image."""
     try:

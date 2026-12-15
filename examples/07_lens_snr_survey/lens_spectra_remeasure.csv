@@ -1,0 +1,4 @@
+system,object_id,grism,n_good_bins,workbench_median_bin_snr
+pair deflector (z=0.763),2690522872661859732,NISP,0,nan
+pair source quasar (z=6.071),2690532203661862668,NISP,229,10.609568947104334
+arc deflector (z=0.419),2694469876661119153,NISP,251,19.871571360339995

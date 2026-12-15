@@ -415,6 +415,54 @@ Paper anchors: Walmsley et al. 2025 (arXiv:2503.15324); Lines et al. 2026
 2017 (arXiv:1707.03632); Dirsch et al. 2003 (arXiv:astro-ph/0301223);
 Jordan et al. 2007 (ApJS 169, 213); Blakeslee et al. 2009 (ApJ 694, 556);
 Bertin & Arnouts 1996 (A&AS 117, 393).
+## Example 7 - Lens SNR survey: the example-4 methodology applied to lenses (`07_lens_snr_survey/`)
+
+**The question:** example 4 established *how well Euclid actually measures
+quasars*; example 6 found three classes of lens systems blind in DR1 data.
+This example closes the loop - it runs the **example-4 methodology (stratified
+population -> catalogue S/N -> workbench re-measurement -> sensitivity ladder)
+on the three lens classes**, and adds the VIS noise-reduction step that arc
+searches are built on. Full methodology in the example README.
+
+The three populations come from example 6's own blind searches (no
+confirmed-lens catalogue is used): **Q** = 841 galaxy-quasar pairs < 5" from
+the DR1 deep-field cross-match (source-quasar ESA SPE continuum S/N vs z_s);
+**G** = 10 arc-search residual candidates from 13 bright EDF-N fields (blob
+S/N vs deflector z, 8-sigma threshold); **C** = 1,282 blind GC candidates
+around NGC 1399 (per-cluster photometric lensing signal (mu-1).S/N_src with
+mu-1 ~ (theta_E/beta)^2).
+
+```bash
+python examples/07_lens_snr_survey/make_lens_snr_survey.py --run-dir <dir>
+```
+
+**Key results in the committed outputs:**
+
+| File | What it shows |
+|---|---|
+| `lens_snr_population.png` | (a) class-Q source S/N vs z_s with binned median + 16-84% bands and the example-6 lens cut; (b) class-G blob S/N vs z (8-sigma line); (c) class-C photometric lensing S/N vs m_VIS - every candidate far below 3 sigma |
+| `lens_geometry_guide.png` | (a) separation vs SIS theta_E with the sep = 2 theta_E and sep = theta_E loci; (b) the resolution wall: theta_E of the three classes against the 0.16" VIS PSF |
+| `vis_denoise_qc.png` | flagship arc field raw vs PSF-matched significance map (2.41x per-beam gain), arc-search annulus marked |
+| `lens_snr_population.csv` | the three-class population table |
+| `lens_spectra_remeasure.csv` | workbench per-bin S/N of the flagship NISP spectra (z = 6.071 source: 10.6/bin; arc deflector z = 0.419: 19.9/bin; pair deflector: non-detection, recorded) |
+| `pair_population.csv` | committed class-Q fallback (841 pairs) |
+
+Headline: class Q is **source-limited** (S/N falls with z_s as in example 4;
+by z > 5 the lens evidence must be geometric), class G is **detection-limited**
+(all blobs > 8 sigma, radii imply sigma_SIS ~ 200-250 km/s), and class C is
+**unreachable per object, reachable in aggregate** (brightest GC: ~0.03 sigma
+photometric, ~0.1 mas astrometric - the quantitative case for GC-lens
+stacking, He et al. 2018, arXiv:1707.01849). The VIS denoising step follows
+the classical recipe - sigma-clipped noise-based sky (Akhlaghi & Ichikawa
+2015, arXiv:1505.01664) + a Gaussian filter matched to the 0.16" VIS PSF with
+exact noise propagation - implemented as
+`nisp_quasar_workbench.denoise_vis_snr_map`.
+
+Paper anchors: McCracken et al. 2025 (arXiv:2503.15303); Le Brun et al. 2025
+(arXiv:2503.15308); Gabarra et al. 2023 (A&A 676, A34); Akhlaghi & Ichikawa
+2015 (arXiv:1505.01664); Jimenez Munoz et al. 2021 (arXiv:2104.12752); He et
+al. 2018 (arXiv:1707.01849); Walmsley et al. 2025 (arXiv:2503.15324).
+
 ## Reproducing from scratch
 
 ```bash
@@ -423,7 +471,9 @@ cd nisp-quasar-observatory
 pip install -r requirements_nisp.txt
 # then the commands above; Examples 1, 2, 4, 5 and 6 need network access to
 # eas.esac.esa.int (TAP + cutout + spectrum services) and, for Example 5,
-# the ESA Planck archive (lensing products, downloaded once and cached)
+# the ESA Planck archive (lensing products, downloaded once and cached);
+# Example 7 runs offline (committed catalogues) and downloads only the
+# flagship spectra + one VIS cutout when run in full
 ```
 
 See the top-level README for the full feature documentation,
