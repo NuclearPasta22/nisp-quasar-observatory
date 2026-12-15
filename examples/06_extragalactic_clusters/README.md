@@ -197,7 +197,7 @@ cannot be fetched is skipped with a warning instead of aborting the run.
 | File | Object | OBJ_ID / designation |
 |---|---|---|
 | `03_gc_lensing_statistics.png` | the whole blind GC sample as lenses: mass function, per-GC theta_E, alignment chance test, redshift bridge to the example-4 quasar cosmology -- no VIS cutout by design (every GC is a mas-scale lens; statistics, not snapshots) | per-GC catalogue in `gc_lensing_catalogue.csv`; flagship alignment provisional `NQO J033827.7-352721` |
-| `04_quasarlens_vis.png` | two panels: wide DR1 VIS context field (deflector galaxy z = 0.763, m = 18.23 centred) + 12" zoom on the pair, with the z = 6.071 quasar candidate 1.72" from the deflector marked by a thin dashed circle (VIS dropout - nothing drawn over any detected feature) | deflector OBJ_ID 2690522872661859732, quasar OBJ_ID 2690532203661862668; provisional `NQO J175612.5+661110` |
+| `04_quasarlens_vis.png` | two panels: wide DR1 VIS context field (deflector galaxy z = 0.763, m = 18.23 centred) + 24" zoom on the pair (display-scaled locally so the deflector fills the dynamic range), with the z = 6.071 quasar candidate 1.72" from the deflector marked by a thin dashed circle (VIS dropout - nothing drawn over any detected feature) | deflector OBJ_ID 2690522872661859732, quasar OBJ_ID 2690532203661862668; provisional `NQO J175612.5+661110` |
 | `06_galaxylens_vis.png` | massive-lens candidate: wide (120") MTF VIS panel + 15" azimuthal-residual panel showing the tangential blob at r = 0.83" (sigma ~ 214 km/s if it traces theta_E) | OBJ_ID 2694469876661119153; provisional `NQO J175747.3+660643` |
 | `01_ngc1399_vis_field.png` | NGC 1399 and its globular-cluster swarm | 351"x522" DR1 VIS cutout, no overlay |
 

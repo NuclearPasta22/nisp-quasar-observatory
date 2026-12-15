@@ -1462,7 +1462,8 @@ def main(argv=None):
             wb.render_image_cutout(f1399, NGC1399["ra"], NGC1399["dec"],
                                    run_dir / "01_ngc1399_vis_field.png",
                                    "NGC 1399 and its globular-cluster system (Fornax)",
-                                   mark_target=False, stretch="mtf", style="showcase")
+                                   mark_target=False, stretch="mtf", style="showcase",
+                                   mtf_mean=0.30, mtf_clip=99.9)
         except Exception as exc:
             log(f"  WARNING: figure 01 rendering failed ({exc})")
     else:
@@ -1745,13 +1746,26 @@ def main(argv=None):
                 pix_p = float(np.mean(np.abs(_pps(_w)))) * 3600.0
             except Exception:
                 pix_p = abs(float(hdr_p.get("CD1_1", 0.1))) * 3600.0 or 0.1
-            shown_p = wb.mtf_display_scale(data_p)
+            # wide panel: MTF stretch solved on the full field, with the
+            # brighter setting (mean 0.30, 99.9% clip) so the deflector and
+            # its envelope stay plainly visible in a noise-dominated field
+            # where a foreground star would otherwise set the clip
+            # (display tuning only -- see caption)
+            shown_p = wb.mtf_display_scale(data_p, mean_target=0.30,
+                                           clip_percentile=99.9)
             ny_p, nx_p = data_p.shape
-            # zoom: ~12" square centred on the pair midpoint, clamped inside
-            half_z = max(20, int(round(6.0 / pix_p)))
+            # zoom: ~24" square centred on the pair midpoint, clamped inside
+            # the field, cropped from the RAW pixels and display-scaled
+            # locally -- a global stretch solved on the whole field renders
+            # a small crop almost entirely black, and a 12" crop is only
+            # ~120 VIS pixels, which pixelates badly when displayed large.
+            half_z = max(40, int(round(12.0 / pix_p)))
+            half_z = min(half_z, (min(nx_p, ny_p) - 1) // 2)
             zx0 = min(max(int(round(0.5 * (_pxg + _pxq))) - half_z, 0), nx_p - 2 * half_z - 1)
             zy0 = min(max(int(round(0.5 * (_pyg + _pyq))) - half_z, 0), ny_p - 2 * half_z - 1)
-            zoom_p = shown_p[zy0:zy0 + 2 * half_z + 1, zx0:zx0 + 2 * half_z + 1]
+            zoom_raw = data_p[zy0:zy0 + 2 * half_z + 1, zx0:zx0 + 2 * half_z + 1]
+            zoom_p = wb.mtf_display_scale(zoom_raw, mean_target=0.30,
+                                          clip_percentile=99.5)
 
             fig = plt.figure(figsize=(13.4, 7.0))
             gs4 = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.0], wspace=0.12,
@@ -1775,7 +1789,7 @@ def main(argv=None):
                 ax_.text(xb + bp / 2, yb + 0.018 * shape_[0], f"{arcsec:g}\u2033",
                          color="white", ha="center", va="bottom", fontsize=10)
             _bar4(axw, data_p.shape, 10.0, pix_p)
-            _bar4(axz, zoom_p.shape, 1.0, pix_p)
+            _bar4(axz, zoom_p.shape, 2.0, pix_p)
             wb._add_ne_compass(axw, _w, data_p.shape)
             axw.set_title(f"DR1 VIS \u2014 {nx_p * pix_p:.0f}\u2033 field, deflector centred",
                           fontsize=12)
@@ -1787,7 +1801,8 @@ def main(argv=None):
                      f"Deflector: OBJ {flagship_pair['gal_object_id']}, z = {flagship_pair['gal_z']:.3f}, "
                      f"m_VIS = {flagship_pair['gal_vis_mag']:.2f}; z = {flagship_pair['qso_z']:.3f} "
                      f"quasar candidate {flagship_pair['sep_arcsec']:.2f}\u2033 away (dashed circle, VIS dropout).\n"
-                     f"{pix_p:.2f}\u2033/px \u00b7 MTF stretch (arXiv:2503.15324) \u00b7 "
+                     f"{pix_p:.2f}\u2033/px \u00b7 MTF display stretch, solved per panel "
+                     f"(arXiv:2503.15324) \u00b7 "
                      f"RA={flagship_pair['gal_ra']:.5f}\u00b0 Dec={flagship_pair['gal_dec']:+.5f}\u00b0",
                      fontsize=8, color="#555555", va="top")
             fig.savefig(run_dir / "04_quasarlens_vis.png", dpi=180)
@@ -1897,10 +1912,12 @@ def main(argv=None):
         dres_g = np.load(run_dir / "_cache" / "arcshow_residual.npy")
         pix_g = abs(hdr_g["CD1_1"]) * 3600.0
         fig, (axl, axr) = plt.subplots(1, 2, figsize=(15.5, 7.6))
-        # left: SLDE MTF display scaling (arXiv:2503.15324) so the faint
-        # tangential feature survives next to the massive deflector core;
-        # right: percentile-asinh diagnostic map of the residual (signed).
-        shown_l = wb.mtf_display_scale(data_g)
+        # left: SLDE MTF display scaling (arXiv:2503.15324), with the
+        # brighter setting (mean 0.30, 99.9% clip) so the deflector and any
+        # faint tangential feature stay plainly visible; right:
+        # percentile-asinh diagnostic map of the residual (signed).
+        shown_l = wb.mtf_display_scale(data_g, mean_target=0.30,
+                                       clip_percentile=99.9)
         axl.imshow(shown_l, origin="lower", cmap="gray", aspect="equal")
         axl.set_xticks([]); axl.set_yticks([])
         for sp in axl.spines.values():

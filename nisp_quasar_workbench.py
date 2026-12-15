@@ -1271,7 +1271,9 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
                         out_png: Path, label: str, collection: str = "VIS",
                         mark_target: bool = True,
                         stretch: str = "asinh",
-                        style: str = "diagnostic") -> None:
+                        style: str = "diagnostic",
+                        mtf_mean: float = 0.2,
+                        mtf_clip: float = 99.85) -> None:
     """Render a FITS cutout as a PNG with a display stretch, target marker and scale bar.
 
     Set ``mark_target=False`` for unobstructed showcase images of the object
@@ -1291,6 +1293,12 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     Q1 Strong Lensing Discovery Engine midtone-transfer-function scaling
     (see :func:`mtf_display_scale`); use ``"mtf"`` for publication-grade
     VIS showcase images of faint structure around bright lenses.
+
+    ``mtf_mean`` and ``mtf_clip`` tune :func:`mtf_display_scale` when
+    ``stretch="mtf"`` (SLDE defaults 0.2 / 99.85; a slightly brighter
+    setting, e.g. 0.25 / 99.5, is useful when the science target must stay
+    plainly visible in a wide field that also contains much brighter
+    foreground objects).
     """
     from astropy.wcs import WCS
     if style not in ("diagnostic", "showcase"):
@@ -1333,9 +1341,10 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     if vmax <= vmin:
         raise RuntimeError("cutout image has no usable contrast")
     if stretch == "mtf":
-        stretched = mtf_display_scale(data)
-        cb_label = "MTF-scaled flux (mean 0.2, 99.85% clip)"
-        stretch_txt = "MTF stretch"
+        stretched = mtf_display_scale(data, mean_target=mtf_mean,
+                                      clip_percentile=mtf_clip)
+        cb_label = f"MTF-scaled flux (mean {mtf_mean:g}, {mtf_clip:g}% clip)"
+        stretch_txt = f"MTF stretch (mean {mtf_mean:g})"
     elif stretch == "asinh":
         stretched = np.arcsinh(np.clip((data - vmin) / (vmax - vmin), 0.0, None))
         cb_label = "arcsinh(flux)"
