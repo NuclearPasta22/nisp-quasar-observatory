@@ -117,6 +117,14 @@ def panel_label(ax, letter, color="#212121"):
             fontweight="bold", va="top", ha="left", color=color)
 
 
+def style_axes(fig):
+    """House figure dressing: inward ticks on all four sides (RAS/A&A
+    convention), minor ticks on log axes."""
+    for ax in fig.axes:
+        ax.tick_params(direction="in", top=True, right=True, which="both",
+                       labelsize=9)
+
+
 def footnote(fig, text, x=0.055, y=0.012, width=150):
     """Footnote block, wrapped so it can never run off the canvas."""
     import textwrap
@@ -723,30 +731,40 @@ def fig_cluster_population(clusters, run_dir):
     fig.suptitle("Spectroscopic galaxy clusters in the DR1 dense fields: "
                  "dynamics, lensing potential, and the Bergamini+25 benchmark",
                  fontsize=13, fontweight="bold")
+    # velocity-dispersion uncertainty: d(sigma)/sigma ~ 1/sqrt(2(N-1))
+    # (binomial-noise approximation; the propagated M200 / theta_E errors
+    #  follow as 3x and 2x this fractional error)
+    dsv = sv / np.sqrt(2.0 * np.maximum(nm - 1, 1))
+
     ax = axs[0, 0]
-    sc = ax.scatter(zc, nm, c=sv, cmap="viridis", s=16, alpha=0.85,
-                    edgecolors="k", linewidths=0.2)
+    sc = ax.scatter(zc, sv, c=nm, cmap="viridis", s=34, alpha=0.9,
+                    edgecolors="k", linewidths=0.35, zorder=5)
+    ax.errorbar(zc, sv, yerr=dsv, fmt="none", ecolor="#444444",
+                elinewidth=0.9, capsize=2.2, zorder=4)
     cb = fig.colorbar(sc, ax=ax, pad=0.01)
-    cb.set_label(r"$\sigma_v$ [km s$^{-1}$]", fontsize=9)
+    cb.set_label(r"refined membership $N_{\rm mem}$", fontsize=9)
     ax.set_xlabel(r"cluster redshift $z_{\rm cl}$ (median member SPE)")
-    ax.set_ylabel(r"refined membership $N_{\rm mem}$")
-    ax.set_ylim(0.0, 1.15 * np.percentile(nm, 99))
+    ax.set_ylabel(r"$\sigma_v$ [km s$^{-1}$]")
+    ax.set_ylim(0.0, 1.2 * float(np.max(sv + dsv)))
     ax.set_xlim(0.0, 1.0)
     ax.grid(alpha=0.2)
     panel_label(ax, "a")
-    ax.set_title("FoF membership across redshift, coloured by "
-                 r"$\sigma_v$", fontsize=11, loc="left")
+    ax.set_title("Velocity dispersions across redshift, coloured by "
+                 r"membership", fontsize=11, loc="left")
 
     ax = axs[0, 1]
-    ax.scatter(zc, m200 / 1e14, s=20, alpha=0.7, color=C_LIT,
-               edgecolors="k", linewidths=0.2, label="DR1 FoF clusters")
+    ax.errorbar(zc, m200 / 1e14, yerr=m200 / 1e14 * 3.0 * dsv / sv,
+                fmt="o", ms=5.5, alpha=0.85, color=C_LIT,
+                markeredgecolor="k", markeredgewidth=0.35,
+                ecolor="#444444", elinewidth=0.9, capsize=2.2,
+                label="DR1 FoF clusters", zorder=5)
     zz = np.linspace(0.05, 1.0, 60)
     for sig, col in zip((400, 700, 1000), C_TRK[:3]):
         ax.plot(zz, [m200_of_sigma(sig) / 1e14] * len(zz), "--", color=col,
                 lw=1.2,
                 label=rf"$\sigma_v = {sig}$ km s$^{{-1}}$ (Evrard+08)")
     ax.set_yscale("log")
-    ax.set_ylim(0.05, 3e3)
+    ax.set_ylim(0.005, 30.0)
     ax.set_xlim(0.0, 1.0)
     ax.set_xlabel(r"cluster redshift $z_{\rm cl}$")
     ax.set_ylabel(r"$M_{200}$ [$10^{14}\,M_\odot$]")
@@ -757,8 +775,10 @@ def fig_cluster_population(clusters, run_dir):
                  r"$\sigma_v$ calibrations", fontsize=11, loc="left")
 
     ax = axs[1, 0]
-    sc = ax.scatter(zc, thE, c=sv, cmap="viridis", s=16, alpha=0.85,
-                    edgecolors="k", linewidths=0.2)
+    sc = ax.scatter(zc, thE, c=sv, cmap="viridis", s=34, alpha=0.9,
+                    edgecolors="k", linewidths=0.35, zorder=5)
+    ax.errorbar(zc, thE, yerr=thE * 2.0 * dsv / sv, fmt="none",
+                ecolor="#444444", elinewidth=0.9, capsize=2.2, zorder=4)
     cb = fig.colorbar(sc, ax=ax, pad=0.01)
     cb.set_label(r"$\sigma_v$ [km s$^{-1}$]", fontsize=9)
     ax.axhline(VIS_PSF_FWHM, color=C_DATA, ls="--", lw=1.4,
@@ -767,7 +787,7 @@ def fig_cluster_population(clusters, run_dir):
     ax.set_xlabel(r"cluster redshift $z_{\rm cl}$")
     ax.set_ylabel(r"$\theta_E(z_s=2)$ [$''$]")
     ax.set_xlim(0.0, 1.0)
-    ax.set_ylim(0.02, 60)
+    ax.set_ylim(0.4, 1.6 * float(np.max(thE)))
     ax.legend(fontsize=8, loc="lower right", frameon=False)
     ax.grid(alpha=0.2)
     panel_label(ax, "c")
@@ -778,15 +798,22 @@ def fig_cluster_population(clusters, run_dir):
     area = sum(math.pi * f["radius"] ** 2 for f in FIELDS)
     cum_z = np.linspace(0.05, 1.0, 40)
     counts = np.array([np.sum((zc <= zv) & (m200 >= 1e14)) for zv in cum_z])
+    nlens, nlens_sec = 83 / 63.1, 14 / 63.1     # Bergamini+25
+    ax.axhspan(nlens_sec, nlens, color=C_LIT, alpha=0.10, lw=0)
     ax.plot(cum_z, counts / area, "-", color=C_DATA, lw=1.8,
             label=r"this survey: $M_{200} \geq 10^{14}\,M_\odot$")
-    nlens, nlens_sec = 83 / 63.1, 14 / 63.1     # Bergamini+25
     ax.axhline(nlens, color=C_LIT, ls="--", lw=1.4,
                label=r"Bergamini+25: $\mathcal{P}_{\rm lens}>0.5$")
     ax.axhline(nlens_sec, color=C_LIT, ls=":", lw=1.4,
                label=r"Bergamini+25: $\mathcal{P}_{\rm lens}=1$ (secure)")
+    ratio = (counts.max() / area) / nlens
+    ax.annotate(rf"${ratio:.0f}\times$ the lensing-selected yield",
+                xy=(0.55, 0.55 * counts.max() / area),
+                xytext=(0.30, 0.80 * counts.max() / area), fontsize=8.5,
+                color="#333333",
+                arrowprops=dict(arrowstyle="->", color="#666666", lw=0.9))
     ax.set_xlabel("cluster redshift $z$ (cumulative)")
-    ax.set_ylabel(r"surface density [deg$^{-2}$]")
+    ax.set_ylabel(r"cumulative surface density [deg$^{-2}$]")
     ax.set_xlim(0.0, 1.0)
     ax.set_ylim(0.0, 1.25 * max(counts.max() / area, nlens))
     ax.legend(fontsize=7.5, loc="upper left", frameon=False)
@@ -797,6 +824,7 @@ def fig_cluster_population(clusters, run_dir):
 
     footnote(fig, FOOT)
     fig.tight_layout(rect=(0, 0.085, 1, 0.96))
+    style_axes(fig)
     out = run_dir / "cluster_population.png"
     fig.savefig(out, dpi=180)
     plt.close(fig)
@@ -818,12 +846,17 @@ def fig_magnification(clusters, bg_rows, qsos, run_dir, in_cluster):
         t = np.array([r["theta_ratio"] for r in bg_rows])
         mu = np.array([r["mu_sis"] for r in bg_rows])
         zs = np.array([r["z_s"] for r in bg_rows])
-        sc = ax.scatter(t, mu, c=zs, cmap="plasma", s=9, alpha=0.75,
-                        edgecolors="none")
+        # random subsample so the SIS track stays visible through the cloud
+        rng = np.random.default_rng(8)
+        sel = np.arange(len(t))
+        if len(sel) > 6000:
+            sel = rng.choice(sel, 6000, replace=False)
+        sc = ax.scatter(t[sel], mu[sel], c=zs[sel], cmap="plasma", s=12,
+                        alpha=0.55, edgecolors="none")
         cb = fig.colorbar(sc, ax=ax, pad=0.01)
         cb.set_label(r"source redshift $z_s$", fontsize=9)
-        tt = np.linspace(1.02, 5, 100)
-        ax.plot(tt, 1.0 / (1.0 - 1.0 / tt ** 2), "-", color=C_MODEL, lw=1.2,
+        tt = np.linspace(1.005, 5, 200)
+        ax.plot(tt, 1.0 / (1.0 - 1.0 / tt ** 2), "-", color=C_MODEL, lw=1.4,
                 label=r"SIS: $\mu = 1/(1-(\theta_E/\theta)^2)$")
         ax.axvline(1.0, color=C_DATA, ls="--", lw=1.2,
                    label=r"$\theta = \theta_E$ (2 images, $\mu_{\rm tot}=2$)")
@@ -843,11 +876,12 @@ def fig_magnification(clusters, bg_rows, qsos, run_dir, in_cluster):
         zq = np.array([float(r["spe_z"]) for r in qsos])
         sq = np.array([float(r["spe_cont_snr"] or 0) for r in qsos])
         ok = np.isfinite(sq) & (sq > 0)
-        ax.scatter(zq[ok & ~in_cluster], sq[ok & ~in_cluster], s=3, alpha=0.18,
-                   color="#4878b0", edgecolors="none",
+        ax.scatter(zq[ok & ~in_cluster], sq[ok & ~in_cluster], s=3, alpha=0.16,
+                   color="#9aa5b1", edgecolors="none",
                    label="field quasars (outside 3 r200)")
-        ax.scatter(zq[ok & in_cluster], sq[ok & in_cluster], s=9, alpha=0.8,
-                   color=C_DATA, edgecolors="k", linewidths=0.2,
+        ax.scatter(zq[ok & in_cluster], sq[ok & in_cluster], s=14, alpha=0.55,
+                   color=C_DATA, marker="D", edgecolors="k",
+                   linewidths=0.2,
                    label="cluster-field quasars (b < 3 r200)")
         if (ok & in_cluster).sum() >= 8:
             _binned_band(ax, zq[ok & in_cluster], sq[ok & in_cluster],
@@ -871,31 +905,40 @@ def fig_magnification(clusters, bg_rows, qsos, run_dir, in_cluster):
     ax = axs[1, 0]
     if bg_rows:
         mu = np.array([r["mu_sis"] for r in bg_rows])
-        bins = np.logspace(0, math.log10(max(1.3, float(mu.max()) * 1.15)), 24)
-        ax.hist(mu, bins=bins, color=C_ALT, alpha=0.75, edgecolor="k",
-                linewidth=0.3,
-                label=rf"cluster-field quasars (N={len(mu)})")
-        ax.axvline(1.15, color=C_MODEL, ls=":", lw=1.2,
-                   label="magnification pile-up (Narayan+89)")
+        mu_s = np.sort(mu)
+        cdf = np.arange(1, len(mu_s) + 1) / len(mu_s)
+        ax.plot(mu_s, cdf, drawstyle="steps-post", color=C_ALT, lw=1.8,
+                label=rf"alignments (N={len(mu_s)})")
+        mu_th = np.logspace(0, math.log10(max(1.3, float(mu.max()) * 1.1)),
+                            200)
+        ax.plot(mu_th, 1.0 - mu_th ** -2.0, ":", color=C_MODEL, lw=1.6,
+                label=r"SIS catalogue: dN/d$\mu \propto \mu^{-3}$ "
+                      "(Narayan+89)")
+        ax.axvline(1.15, color=C_MODEL, ls="--", lw=1.0)
         ax.set_xscale("log")
-        ax.set_xlim(0.98, max(1.3, float(mu.max()) * 1.15))
-        ax.set_ylim(0.0, 1.15 * ax.get_ylim()[1])
+        ax.set_xlim(0.99, max(1.3, float(mu.max()) * 1.1))
+        ax.set_ylim(0.0, 1.02)
     ax.set_xlabel(r"SIS magnification $\mu$")
-    ax.set_ylabel("quasar candidates per bin")
+    ax.set_ylabel("cumulative fraction of alignments")
     ax.legend(fontsize=7.5, loc="upper right", frameon=False)
     ax.grid(alpha=0.2)
     panel_label(ax, "c")
-    ax.set_title("Magnification distribution: the mild pile-up expected "
-                 "near the critical curves", fontsize=11, loc="left")
+    ax.set_title("Magnification distribution: alignments vs the SIS "
+                 r"$\mu^{-3}$ law", fontsize=11, loc="left")
 
     ax = axs[1, 1]
     thE = np.array([theta_e_sis_arcsec(c["sigma_v"], c["z_cl"], 2.0)
                     for c in clusters])
     nq = np.array([sum(1 for r in bg_rows if r["cluster"] == c["designation"])
                    for c in clusters], dtype=float)
-    ax.scatter(thE, np.maximum(nq, 0.4), s=22, alpha=0.8, color=C_ACC,
+    yplot = np.maximum(nq, 0.4)
+    ax.scatter(thE, yplot, s=26, alpha=0.85, color=C_ACC,
                edgecolors="k", linewidths=0.3,
-               label="measured background quasars")
+               label="measured background quasars", zorder=5)
+    nz = nq > 0
+    ax.errorbar(thE[nz], yplot[nz], yerr=np.sqrt(nq[nz]), fmt="none",
+                ecolor="#444444", elinewidth=0.9, capsize=2.2, zorder=4,
+                label=r"shot noise $\pm\sqrt{N}$")
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlim(0.02, 1.5 * max(float(thE.max()), 0.2))
@@ -910,6 +953,7 @@ def fig_magnification(clusters, bg_rows, qsos, run_dir, in_cluster):
 
     footnote(fig, FOOT)
     fig.tight_layout(rect=(0, 0.085, 0.985, 0.96))
+    style_axes(fig)
     out = run_dir / "background_qso_magnification.png"
     fig.savefig(out, dpi=180)
     plt.close(fig)
@@ -980,6 +1024,7 @@ def fig_mbh(rows, run_dir):
 
     footnote(fig, FOOT)
     fig.tight_layout(rect=(0, 0.105, 0.985, 0.94))
+    style_axes(fig)
     out = run_dir / "mbh_ultramassive.png"
     fig.savefig(out, dpi=180)
     plt.close(fig)
@@ -1021,10 +1066,18 @@ def fig_six_class(cl_rows, run_dir):
             s = np.array([float(r["snr"]) for r in rr])
         ok = np.isfinite(z) & np.isfinite(s) & (s > 0)
         if ok.sum():
-            ax.scatter(z[ok], s[ok], s=4, alpha=0.25, color="#4878b0",
-                       edgecolors="none")
             ax.hexbin(z[ok], s[ok], gridsize=(26, 14), mincnt=3,
                       cmap="Greys", alpha=0.55, linewidths=0.0, zorder=0)
+            # GCL: every alignment shares one host (NGC 1399, z = 0.0048);
+            # the population collapses onto a vertical column at that z
+            big = 26 if key == "GCL" else 7
+            ax.scatter(z[ok], s[ok], s=big, alpha=0.45, color=col,
+                       edgecolors="none", zorder=3)
+            if key == "GCL":
+                ax.text(0.22, 0.06,
+                        "all hosts: NGC 1399\n(z$_{\\rm host}$ = 0.0048)",
+                        transform=ax.transAxes, fontsize=8, color=col,
+                        va="bottom")
             _binned_band(ax, z[ok], s[ok], max(0.4, z[ok].min()),
                          min(9.5, z[ok].max() + 0.2), col,
                          "median, 16-84%", min_n=8, bw=0.3)
@@ -1032,7 +1085,8 @@ def fig_six_class(cl_rows, run_dir):
             lo_y = 0.3 * float(np.percentile(s[ok], 1))
             ax.set_ylim(max(lo_y, 1e-5),
                         3.0 * np.percentile(s[ok], 99.9))
-            ax.set_xlim(max(0.0, z[ok].min() - 0.15), z[ok].max() + 0.35)
+            # unified x-range so the six populations can be compared directly
+            ax.set_xlim(0.0, 9.3)
         ax.set_xlabel(r"source redshift $z_s$")
         ax.set_ylabel("continuum S/N")
         ax.grid(alpha=0.2)
@@ -1040,6 +1094,7 @@ def fig_six_class(cl_rows, run_dir):
         ax.set_title(title, fontsize=10, loc="left")
     footnote(fig, FOOT)
     fig.tight_layout(rect=(0, 0.09, 0.985, 0.955))
+    style_axes(fig)
     out = run_dir / "six_class_snr.png"
     fig.savefig(out, dpi=180)
     plt.close(fig)
