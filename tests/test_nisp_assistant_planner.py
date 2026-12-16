@@ -103,6 +103,12 @@ class PlannerTests(unittest.TestCase):
             [2689353840663761572],
         )
 
+    def test_negative_euclid_ids_keep_their_sign(self):
+        self.assertEqual(
+            extract_obj_ids("Analyse OBJ_ID -651989843487383185"),
+            [-651989843487383185],
+        )
+
     def test_missing_identifier_is_a_question(self):
         plan = plan_request("Fetch the Euclid spectrum and classify the quasar")
         self.assertIsInstance(plan, ResearchPlan)
