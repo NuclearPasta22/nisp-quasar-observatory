@@ -240,16 +240,18 @@ def plan_request(
             "This is the population-level Q1 clustering analysis. Its candidate selection and footprint assumptions are documented in the example."
         ])
 
-    if _has(text, "snr survey", "s/n survey", "sensitivity survey", "instrument limit",
-            "instrument limits", "spectral sensitivity", "population snr",
-            "population s/n", "how deep can nisp", "nisp depth"):
+    if (_has(text, "snr survey", "s/n survey", "sensitivity survey", "instrument limit",
+             "instrument limits", "spectral sensitivity", "population snr",
+             "population s/n", "how deep can nisp", "nisp depth")
+            or ("sensitivity" in text and _has(text, "nisp", "spectra", "sample", "population"))):
         count = _requested_count(raw)
         return _complete_plan("snr_survey", {
             "release": release, "sample_n": count,
         }, release, [f"The workbench will query the candidate population and fetch/re-measure a stratified sample of {count} spectra."])
 
     ra, dec, radius = _coordinates(raw)
-    pair_request = _has(text, "lensed pair", "lens pair", "close pair", "multiple images",
+    pair_request = _has(text, "lensed pair", "lensed quasar pair", "close lensed",
+                        "lens pair", "close pair", "multiple images",
                         "strongly lensed quasar", "strongly lensed quasars")
     cone_request = _has(text, "cone", "sky region", "patch of sky", "around ra",
                         "sources near", "objects near", "search around", "within")
