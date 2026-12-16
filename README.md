@@ -2,6 +2,17 @@
 
 A small command-line Python tool for exploring **individual Euclid NISP spectra**. It reads the native `DpdSirCombinedSpectra` FITS product, selects an object by its Euclid `OBJ_ID`, and generates observed-frame, rest-frame, line, and quality diagnostics.
 
+## Local graphical interface
+
+A small local Streamlit interface is available for running the existing workbench and example analyses without typing CLI flags:
+
+```bash
+python -m pip install -r requirements_nisp.txt -r requirements_assistant.txt
+python -m streamlit run nisp_local_assistant.py
+```
+
+On Windows, run `install_nisp_assistant.bat` once and then use `run_nisp_assistant.bat` to launch it. See [LOCAL_ASSISTANT.md](LOCAL_ASSISTANT.md) for the available workflows, examples, and output locations. The interface only launches the repository's existing scripts; it does not duplicate their scientific calculations. Each run saves its exact command and console output under `assistant_runs/`.
+
 ## Install
 
 Use Python 3.10+ and install the dependencies:
