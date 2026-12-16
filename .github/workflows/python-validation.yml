@@ -26,6 +26,8 @@ jobs:
           python -m pip install -r requirements_nisp.txt -r requirements_assistant.txt
       - name: Compile repository Python files
         run: python -m compileall -q nisp_quasar_workbench.py examples nisp_local_assistant.py
+      - name: Test natural-language planner
+        run: python -m unittest discover -s tests -v
       - name: Check workbench command-line interface
         run: python nisp_quasar_workbench.py --help
       - name: Check Streamlit installation
