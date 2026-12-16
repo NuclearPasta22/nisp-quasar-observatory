@@ -34,6 +34,25 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(second.ready)
         self.assertEqual(second.params["obj_ids"], [2689353840663761572])
 
+    def test_object_followup_adds_cutout_without_repeating_id(self):
+        first = plan_request("Analyse OBJ_ID 2689353840663761572")
+        second = plan_request(
+            "Also retrieve a VIS cutout and run an independent line scan",
+            previous_plan=first,
+        )
+        self.assertEqual(second.intent, "single_object")
+        self.assertTrue(second.params["vis_cutout"])
+        self.assertTrue(second.params["auto_z"])
+        self.assertEqual(second.params["obj_ids"], [2689353840663761572])
+
+    def test_sky_cone_followup_supplies_missing_coordinate(self):
+        first = plan_request("Search the cone around RA=267.78")
+        self.assertFalse(first.ready)
+        second = plan_request("Dec=65.53", previous_plan=first)
+        self.assertTrue(second.ready)
+        self.assertEqual(second.params["ra"], 267.78)
+        self.assertEqual(second.params["dec"], 65.53)
+
     def test_batch_verification(self):
         plan = plan_request(
             "Verify these known quasars: 2689353840663761572, 2664764876670636991"
