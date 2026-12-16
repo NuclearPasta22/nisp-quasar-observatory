@@ -337,6 +337,21 @@ def _complete_plan(
     warnings = list(warnings or [])
     params = dict(params)
     params.setdefault("release", release)
+    fixed_release = {
+        "quasar_clustering": "q1",
+        "quasar_cosmology": "q1",
+        "dark_matter_crosscorr": "q1",
+        "extragalactic_clusters": "dr1",
+        "lens_snr_survey": "dr1",
+    }
+    if intent in fixed_release:
+        actual_release = fixed_release[intent]
+        if release != actual_release:
+            warnings.append(
+                f"This repository example is configured for Euclid {actual_release.upper()}; "
+                f"the sidebar release setting ({release.upper()}) does not change that script's catalogue."
+            )
+        params["release"] = actual_release
 
     if intent == "single_object":
         ids = params.get("obj_ids") or []
