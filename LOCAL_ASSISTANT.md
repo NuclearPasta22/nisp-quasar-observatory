@@ -28,6 +28,8 @@ python -m pip install -r requirements_nisp.txt -r requirements_assistant.txt
 python -m streamlit run nisp_local_assistant.py
 \`\`\`
 
+The GUI writes each run's exact shell-quoted command to `run_command.txt` and captured stdout/stderr to `console.log`, alongside the pipeline outputs.
+
 ## Available workflows
 
 - **Single object by OBJ_ID:** fetches the source spectrum from the selected ESA
@@ -58,6 +60,8 @@ A spectrum fetched from the archive requires an internet connection. Local FITS
 analysis can run without one unless an image cutout is requested. Example 06/07
 also offer offline modes. Archive queries and population-level analyses can take
 substantial time; the console output is streamed into the interface.
+
+The Examples 04–07 scripts use their documented fixed Q1/DR1 catalogue configuration; the sidebar release selector applies to the core workbench's object, batch, S/N, and sky-cone workflows.
 
 ## Outputs
 
