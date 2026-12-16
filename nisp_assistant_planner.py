@@ -54,7 +54,7 @@ def is_confirmation(text: str) -> bool:
     normal = re.sub(r"[^a-z0-9 ]", " ", text.lower()).strip()
     return bool(re.fullmatch(
         r"(?:yes|y|yeah|yep|sure|go ahead|do it|run it|execute|start|"
-        r"run|looks good|that s right|proceed)(?: please)?",
+        r"run|looks good|that s right|proceed)(?:\s+(?:run it|please|go ahead))?",
         normal,
     ))
 
@@ -131,6 +131,29 @@ def plan_request(
         if adopted_z is not None and old_intent == "single_object":
             old_params["adopted_redshift"] = adopted_z
             old_params["requested_mass"] = old_params.get("requested_mass", False)
+            return _complete_plan(old_intent, old_params, release)
+        if old_intent == "sky_cone":
+            ra, dec, radius = _coordinates(raw)
+            old_params.setdefault("ra", None)
+            old_params.setdefault("dec", None)
+            old_params.setdefault("radius_arcmin", 2.0)
+            if ra is not None:
+                old_params["ra"] = ra
+            if dec is not None:
+                old_params["dec"] = dec
+            if radius is not None:
+                old_params["radius_arcmin"] = radius
+            if old_params.get("ra") is None or old_params.get("dec") is None:
+                bare = re.fullmatch(FLOAT_RE, raw)
+                if bare:
+                    value = float(bare.group(1))
+                    if old_params.get("ra") is None:
+                        old_params["ra"] = value
+                    elif old_params.get("dec") is None:
+                        old_params["dec"] = value
+            return _complete_plan(old_intent, old_params, release)
+        if old_intent in {"faint_tail", "bright_faint"} and not old_params.get("run_dir"):
+            old_params["run_dir"] = raw.strip().strip('"').strip("'")
             return _complete_plan(old_intent, old_params, release)
         if old_intent == "single_object" and _has(text, "also", "and", "mass", "luminosity", "spectrum", "redshift"):
             if not ids and previous.get("params", {}).get("obj_ids"):
@@ -331,6 +354,11 @@ def _complete_plan(
         return ResearchPlan(intent, title, f"I found {len(ids)} unique OBJ_IDs. I will {mode}.", params, warnings=warnings)
 
     if intent == "sky_cone":
+        if params.get("ra") is None or params.get("dec") is None:
+            missing = "RA" if params.get("ra") is None else "Dec"
+            return ResearchPlan(intent, "Search Euclid spectra in a sky cone",
+                                "I can query the archive for sources with published spectra.",
+                                params, f"What is the {missing} coordinate in degrees?", warnings)
         return ResearchPlan(intent, "Search Euclid spectra in a sky cone",
                             f"Query Euclid {release.upper()} around RA={params['ra']:.6f}°, Dec={params['dec']:.6f}°, radius={params['radius_arcmin']:.3g} arcmin; fetch up to {params.get('fetch_max', 100)} spectra.",
                             params, warnings=warnings)
