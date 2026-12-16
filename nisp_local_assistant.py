@@ -366,6 +366,7 @@ def execute_plan(plan_data: dict[str, Any]) -> None:
     st.session_state["last_run_dir"] = str(output_dir if return_code == 0 else run_dir)
     st.session_state["last_log"] = log
     st.session_state["last_return_code"] = return_code
+    st.session_state["show_latest_results"] = True
     st.session_state["run_counter"] += 1
     if return_code == 0:
         message = f"Finished successfully. The output is saved in {st.session_state['last_run_dir']}."
