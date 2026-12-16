@@ -128,10 +128,25 @@ def plan_request(
         if ids and old_intent in {"single_object", "batch_verify", "lens_pairs"}:
             old_params["obj_ids"] = ids
             return _complete_plan(old_intent, old_params, release)
-        if adopted_z is not None and old_intent == "single_object":
-            old_params["adopted_redshift"] = adopted_z
-            old_params["requested_mass"] = old_params.get("requested_mass", False)
-            return _complete_plan(old_intent, old_params, release)
+        if old_intent == "single_object":
+            changed = False
+            if adopted_z is not None:
+                old_params["adopted_redshift"] = adopted_z
+                changed = True
+            if _has(text, "vis cutout", "image cutout", "image of", "show the image"):
+                old_params["vis_cutout"] = True
+                changed = True
+            if _has(text, "foreground absorber", "absorber screen", "lens screen", "lens screening"):
+                old_params["lens_screen"] = True
+                changed = True
+            if _has(text, "independent line scan", "line scan", "auto-z"):
+                old_params["auto_z"] = True
+                changed = True
+            if _has(text, "black hole mass", "black-hole mass", "bh mass", "estimate the mass"):
+                old_params["requested_mass"] = True
+                changed = True
+            if changed:
+                return _complete_plan(old_intent, old_params, release)
         if old_intent == "sky_cone":
             ra, dec, radius = _coordinates(raw)
             old_params.setdefault("ra", None)
