@@ -2,3 +2,8 @@ test_output/
 __pycache__/
 *.pyc
 .vibe/
+
+# Local assistant environment and run products
+.venv/
+assistant_runs/
+.streamlit/
