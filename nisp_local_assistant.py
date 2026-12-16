@@ -191,6 +191,8 @@ def execute(command: list[str], run_dir: Path) -> None:
         st.error(f"Could not start the process: {exc}")
         return
     log = "\n".join(log_lines)
+    (run_dir / "run_command.txt").write_text(shlex.join(command) + "\n", encoding="utf-8")
+    (run_dir / "console.log").write_text(log + "\n", encoding="utf-8")
     st.session_state["last_run_dir"] = str(run_dir)
     st.session_state["last_log"] = log
     st.session_state["last_return_code"] = return_code
@@ -215,6 +217,7 @@ with st.sidebar:
     release = st.selectbox("Euclid archive release", ["dr1", "q1"], index=0)
     st.divider()
     st.caption("Archive-based workflows need an internet connection. Previously downloaded spectra and local FITS workflows can be analysed offline.")
+    st.caption("Examples 04–07 run their documented Q1/DR1 example datasets; the release selector applies to the core workbench workflows.")
 
 with st.form("workflow_form"):
     command: list[str] | None = None
@@ -268,7 +271,8 @@ with st.form("workflow_form"):
         if verified_file.is_file():
             default_ids = verified_file.read_text(encoding="utf-8")
         raw_ids = st.text_area("OBJ_ID list", value=default_ids, height=180)
-        st.caption("The included verified-QSO list is preloaded as a starting point; replace it with your own sample as needed.")
+        st.caption("The included verified-QSO list is a Q1 sample. Replace it with your own sample as needed.")
+        batch_release = st.selectbox("Release for this ID list", ["q1", "dr1"], index=0)
         submitted = st.form_submit_button("Run batch analysis", type="primary")
         if submitted:
             ids = parse_ids(raw_ids)
@@ -281,7 +285,7 @@ with st.form("workflow_form"):
                 id_file = run_dir / "source_ids.txt"
                 id_file.write_text("\n".join(map(str, ids)) + "\n", encoding="utf-8")
                 command = [sys.executable, "-u", str(WORKBENCH),
-                           "--fetch-obj-ids", str(id_file), "--release", release,
+                           "--fetch-obj-ids", str(id_file), "--release", batch_release,
                            "--out", str(out_dir)]
                 if is_verify:
                     command.extend(["--batch-verify", str(id_file)])
