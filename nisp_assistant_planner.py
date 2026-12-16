@@ -142,7 +142,8 @@ def plan_request(
             if _has(text, "independent line scan", "line scan", "auto-z"):
                 old_params["auto_z"] = True
                 changed = True
-            if _has(text, "black hole mass", "black-hole mass", "bh mass", "estimate the mass"):
+            if _has(text, "black hole mass", "black-hole mass", "bh mass", "estimate the mass",
+                    "luminosity", "bolometric"):
                 old_params["requested_mass"] = True
                 changed = True
             if changed:
@@ -175,17 +176,12 @@ def plan_request(
         if old_intent in {"faint_tail", "bright_faint"} and not old_params.get("run_dir"):
             old_params["run_dir"] = raw.strip().strip('"').strip("'")
             return _complete_plan(old_intent, old_params, release)
+        if old_intent == "batch_verify" and _has(text, "pair", "lens", "lensed"):
+            return _complete_plan("lens_pairs", old_params, release)
         if old_intent == "batch_verify" and _has(text, "verify", "classification", "classify"):
             return _complete_plan("batch_verify", old_params, release)
         if old_intent == "lens_pairs" and _has(text, "pair", "lens"):
             return _complete_plan("lens_pairs", old_params, release)
-        if old_intent == "single_object" and _has(text, "also", "and", "mass", "luminosity", "spectrum", "redshift"):
-            if not ids and previous.get("params", {}).get("obj_ids"):
-                old_params["obj_ids"] = previous["params"]["obj_ids"]
-                if adopted_z is not None:
-                    old_params["adopted_redshift"] = adopted_z
-                return _complete_plan(old_intent, old_params, release)
-
     # More specific, catalogue-level analyses must be considered before the
     # generic single-spectrum request.
     if _has(text, "cmb lens", "cmb-lens", "cmb-lensing", "kappa", "qκ", "cross-correlation with planck",
@@ -354,7 +350,7 @@ def _complete_plan(
                                {**params, "obj_ids": ids}, "Do you want quasar verification or a search for close/lensed pairs?")
         z = params.get("adopted_redshift")
         if params.get("requested_mass") and z is None:
-            warnings.append("A candidate redshift from template matching is not an adopted redshift. This run will report the candidate; black-hole mass and luminosity estimates will wait until you explicitly provide an adopted spectroscopic redshift.")
+            warnings.append("A candidate redshift from template matching is not an adopted redshift. This run will report the candidate; redshift-dependent luminosity and black-hole mass estimates will wait until you explicitly provide an adopted spectroscopic redshift.")
         summary = f"Fetch OBJ_ID {ids[0]} from Euclid {release.upper()} and run quasar/star template matching"
         if params.get("auto_z"):
             summary += " plus the independent emission-line scan"
