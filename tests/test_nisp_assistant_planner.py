@@ -13,7 +13,7 @@ from nisp_assistant_planner import (
 class PlannerTests(unittest.TestCase):
     def test_single_object_id_and_candidate_redshift_not_adopted(self):
         plan = plan_request(
-            "Find the Euclid spectrum for OBJ_ID 2689353840663761572, classify it and estimate its redshift"
+            "Find the Euclid spectrum for OBJ_ID 2689353840663761572, classify it, estimate its redshift and check whether a black-hole mass measurement is supportable"
         )
         self.assertEqual(plan.intent, "single_object")
         self.assertTrue(plan.ready)
