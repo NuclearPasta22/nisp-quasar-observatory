@@ -2,6 +2,17 @@
 
 A small command-line Python tool for exploring **individual Euclid NISP spectra**. It reads the native `DpdSirCombinedSpectra` FITS product, selects an object by its Euclid `OBJ_ID`, and generates observed-frame, rest-frame, line, and quality diagnostics.
 
+## Chat-first local research assistant
+
+A local Streamlit chat interface lets you describe a research task in ordinary language, review the proposed analysis plan, and run the existing workbench/examples after approval:
+
+```bash
+python -m pip install -r requirements_nisp.txt -r requirements_assistant.txt
+python -m streamlit run nisp_local_assistant.py
+```
+
+On Windows, run `install_nisp_assistant.bat` once and then `run_nisp_assistant.bat`. See [LOCAL_ASSISTANT.md](LOCAL_ASSISTANT.md) for conversational examples, supported research tasks, safeguards, and output locations. The first version uses a deterministic intent router rather than an LLM; all scientific calculations remain in the original repository scripts. Each task records its commands and console output under `assistant_runs/`.
+
 ## Install
 
 Use Python 3.10+ and install the dependencies:
