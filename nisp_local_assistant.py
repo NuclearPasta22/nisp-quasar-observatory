@@ -397,8 +397,9 @@ with st.form("workflow_form"):
             "Example 04 — bright/faint comparison",
             "Example 04 — quasar cosmology plots",
         }:
-            run_dir_text = st.text_input("Existing S/N survey run directory", value="assistant_runs/snr_survey")
-            st.info("Run the main 'Population — NISP S/N and sensitivity survey' first. These scripts use its CSV products and cached spectra.")
+            default_snr_dir = st.session_state.get("last_snr_output_dir", "assistant_runs/snr_survey")
+            run_dir_text = st.text_input("Existing S/N survey output directory", value=default_snr_dir)
+            st.info("Run the main 'Population — NISP S/N and sensitivity survey' first. Its most recent output directory is filled in automatically when available.")
             submitted = st.form_submit_button("Run selected post-processing script", type="primary")
             if submitted:
                 run_dir = resolve_user_path(run_dir_text)
