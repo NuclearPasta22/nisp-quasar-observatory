@@ -17,6 +17,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: |
+            requirements_nisp.txt
+            requirements_assistant.txt
       - name: Install workbench and assistant dependencies
         run: |
           python -m pip install --upgrade pip
