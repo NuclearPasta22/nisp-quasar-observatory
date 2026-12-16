@@ -183,10 +183,12 @@ def build_commands(
 
     elif intent == "quasar_clustering":
         example("Build the Q1 quasar clustering measurement", "quasar_clustering", str(run_dir))
+        output_dir = run_dir
         st.session_state["last_clustering_dir"] = str(run_dir)
 
     elif intent == "quasar_cosmology":
         example("Build the Q1 quasar cosmology diagnostics", "quasar_cosmology", str(run_dir))
+        output_dir = run_dir
 
     elif intent == "dark_matter_crosscorr":
         clustering_dir = params.get("run_dir") or st.session_state.get("last_clustering_dir")
@@ -204,6 +206,7 @@ def build_commands(
             )
         example("Step 2/2 — cross-correlate with galaxies and Planck CMB lensing",
                 "dark_matter_crosscorr", clustering_dir)
+        output_dir = Path(clustering_dir)
         st.session_state["last_clustering_dir"] = clustering_dir
 
     elif intent == "extragalactic_clusters":
@@ -212,6 +215,7 @@ def build_commands(
             args.append("--no-download")
         example("Run the extragalactic-cluster and blind-lens analysis",
                 "extragalactic_clusters", *args)
+        output_dir = run_dir
         st.session_state["last_example06_dir"] = str(run_dir)
 
     elif intent == "lens_snr_survey":
@@ -228,6 +232,7 @@ def build_commands(
             args.append("--no-download")
         example("Step 2/2 — measure lens S/N and sensitivity",
                 "lens_snr_survey", *args)
+        output_dir = Path(shared_dir)
         st.session_state["last_example06_dir"] = shared_dir
 
     elif intent in {"faint_tail", "bright_faint"}:
