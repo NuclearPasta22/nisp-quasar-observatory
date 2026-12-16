@@ -167,9 +167,18 @@ def plan_request(
                     elif old_params.get("dec") is None:
                         old_params["dec"] = value
             return _complete_plan(old_intent, old_params, release)
+        if old_intent in {"faint_tail", "bright_faint"} and _has(text, "run survey", "snr survey", "s/n survey", "sensitivity survey"):
+            return _complete_plan("snr_survey", {
+                "release": release,
+                "sample_n": _requested_count(raw),
+            }, release, ["I'll run the population survey first; ask me to inspect the faint tail afterwards."])
         if old_intent in {"faint_tail", "bright_faint"} and not old_params.get("run_dir"):
             old_params["run_dir"] = raw.strip().strip('"').strip("'")
             return _complete_plan(old_intent, old_params, release)
+        if old_intent == "batch_verify" and _has(text, "verify", "classification", "classify"):
+            return _complete_plan("batch_verify", old_params, release)
+        if old_intent == "lens_pairs" and _has(text, "pair", "lens"):
+            return _complete_plan("lens_pairs", old_params, release)
         if old_intent == "single_object" and _has(text, "also", "and", "mass", "luminosity", "spectrum", "redshift"):
             if not ids and previous.get("params", {}).get("obj_ids"):
                 old_params["obj_ids"] = previous["params"]["obj_ids"]
