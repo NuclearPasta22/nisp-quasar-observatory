@@ -135,21 +135,30 @@ def render_results(run_dir: Path, log: str, return_code: int) -> None:
             with st.expander(table_path.relative_to(run_dir).as_posix(), expanded=False):
                 try:
                     with table_path.open("r", encoding="utf-8-sig", newline="") as handle:
-                        rows = list(csv.DictReader(handle))
-                    if rows:
-                        st.caption(f"{len(rows):,} rows; previewing up to 200.")
-                        st.dataframe(rows[:200], use_container_width=True)
+                        reader = csv.DictReader(handle)
+                    rows = []
+                    row_count = 0
+                    for row in reader:
+                        row_count += 1
+                        if len(rows) < 200:
+                            rows.append(row)
+                    if row_count:
+                        st.caption(f"{row_count:,} rows; previewing the first {len(rows)}.")
+                        st.dataframe(rows, use_container_width=True)
                     else:
                         st.info("This CSV is empty.")
                 except Exception as exc:
                     st.warning(f"Could not preview this CSV: {exc}")
-                st.download_button(
-                    "Download CSV",
-                    data=table_path.read_bytes(),
-                    file_name=table_path.name,
-                    mime="text/csv",
-                    key=f"download_{table_path.resolve()}",
-                )
+                if table_path.stat().st_size <= 25 * 1024 * 1024:
+                    st.download_button(
+                        "Download CSV",
+                        data=table_path.read_bytes(),
+                        file_name=table_path.name,
+                        mime="text/csv",
+                        key=f"download_{table_path.resolve()}",
+                    )
+                else:
+                    st.caption("Large CSV (>25 MB): use the file in the run directory to avoid loading it into the browser session.")
 
     other_files = [p for p in run_dir.rglob("*") if p.is_file()
                    and p.suffix.lower() not in {".png", ".csv", ".log"}]
@@ -214,7 +223,8 @@ if not WORKBENCH.is_file():
 with st.sidebar:
     st.header("Workflow")
     workflow = st.selectbox("Choose an analysis", WORKFLOWS)
-    release = st.selectbox("Euclid archive release", ["dr1", "q1"], index=0)
+    # The preloaded example OBJ_ID and verified list are from Q1.
+    release = st.selectbox("Euclid archive release", ["dr1", "q1"], index=1)
     st.divider()
     st.caption("Archive-based workflows need an internet connection. Previously downloaded spectra and local FITS workflows can be analysed offline.")
     st.caption("Examples 04–07 run their documented Q1/DR1 example datasets; the release selector applies to the core workbench workflows.")
@@ -417,9 +427,13 @@ with st.form("workflow_form"):
             "Example 06 — extragalactic clusters and blind lens search",
             "Example 07 — lens S/N survey",
         }:
-            run_dir_text = st.text_input("Working/output directory", value=f"assistant_runs/{'example_06' if 'Example 06' in workflow else 'example_07'}")
+            run_dir_text = st.text_input(
+                "Working/output directory",
+                value="assistant_runs/example_06" if "Example 06" in workflow else "assistant_runs/example_06",
+                help="Use the same directory for Examples 06 and 07 so Example 07 can reuse Example 06's cached search catalogues.",
+            )
             offline = st.checkbox("Offline mode — use committed catalogues and local caches only", value=False)
-            st.info("Online mode can download public Euclid archive products. Offline mode skips archive access and may omit figures that need uncached images.")
+            st.info("Recommended order: run Example 06 first, then Example 07 using the same output directory to reuse its cached search catalogues. Online mode can download public Euclid archive products; offline mode may omit figures that need uncached images.")
             submitted = st.form_submit_button("Run selected example", type="primary")
             if submitted:
                 run_dir = resolve_user_path(run_dir_text)
