@@ -1,0 +1,29 @@
+name: Python validation
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  compile-and-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install workbench and assistant dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements_nisp.txt -r requirements_assistant.txt
+      - name: Compile repository Python files
+        run: python -m compileall -q nisp_quasar_workbench.py examples nisp_local_assistant.py
+      - name: Check workbench command-line interface
+        run: python nisp_quasar_workbench.py --help
+      - name: Check Streamlit installation
+        run: python -m streamlit --version
