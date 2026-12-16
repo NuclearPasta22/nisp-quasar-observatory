@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-OBJ_ID_RE = re.compile(r"(?<!\d)\d{16,20}(?!\d)")
+OBJ_ID_RE = re.compile(r"(?<!\d)-?\d{16,20}(?!\d)")
 FLOAT_RE = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))"
 
 
