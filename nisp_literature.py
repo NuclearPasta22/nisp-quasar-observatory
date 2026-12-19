@@ -465,52 +465,74 @@ def np_log1p(value: float) -> float:
 
 def _merge_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     unique: dict[str, dict[str, Any]] = {}
+    aliases: dict[tuple[str, str], str] = {}
+
     for record in records:
         doi = _normalise_doi(record.get("doi"))
-        arxiv_id = record.get("arxiv_id") or _arxiv_id(record.get("url"))
+        arxiv_id = _arxiv_id(record.get("arxiv_id")) or record.get("arxiv_id") or _arxiv_id(record.get("url"))
+        title = re.sub(r"[^a-z0-9]+", " ", record.get("title", "").lower()).strip()
+        candidates = []
         if doi:
-            key = "doi:" + doi
-        elif arxiv_id:
-            key = "arxiv:" + arxiv_id
-        else:
-            title = re.sub(r"[^a-z0-9]+", " ", record.get("title", "").lower()).strip()
-            key = f"title:{title}:{record.get('year')}"
+            candidates.append(("doi", doi))
+        if arxiv_id:
+            candidates.append(("arxiv", str(arxiv_id)))
+        if title:
+            candidates.append(("title", title))
+
+        key = next((aliases[candidate] for candidate in candidates if candidate in aliases), None)
+        if key is None:
+            if doi:
+                key = "doi:" + doi
+            elif arxiv_id:
+                key = "arxiv:" + str(arxiv_id)
+            else:
+                key = "title:" + title + ":" + str(record.get("year"))
+
         if key not in unique:
             record["doi"], record["arxiv_id"] = doi, arxiv_id
             unique[key] = record
-            continue
+        else:
+            target = unique[key]
+            for field in ("venue", "journal_ref", "abstract", "url", "publication_date",
+                          "record_type", "publication_status", "cited_by_count"):
+                if not target.get(field) and record.get(field):
+                    target[field] = record[field]
+            target["authors"] = target.get("authors") or record.get("authors") or []
+            target["affiliations"] = sorted(set(target.get("affiliations", [])) |
+                                            set(record.get("affiliations", [])))
+            providers = set(target.get("providers", [target.get("provider", "")]))
+            providers.add(record.get("provider", ""))
+            target["providers"] = sorted(v for v in providers if v)
+            if not target.get("doi") and doi:
+                target["doi"] = doi
+            if not target.get("arxiv_id") and arxiv_id:
+                target["arxiv_id"] = arxiv_id
+            if record.get("provider") in {"crossref", "NASA ADS"} and record.get("venue"):
+                if target.get("arxiv_id"):
+                    target["publication_status"] = (
+                        "arXiv preprint plus a separate journal bibliographic record; "
+                        "open the DOI/publisher link to verify the version of record"
+                    )
+                else:
+                    target["publication_status"] = (
+                        "Journal bibliographic record from Crossref/ADS; metadata alone "
+                        "does not establish peer-review status"
+                    )
+
+        # Every discovered identifier and exact normalized title now points
+        # to the merged record, even when the first record had no DOI and a
+        # later publisher record supplies one.
+        for alias in candidates:
+            aliases[alias] = key
         target = unique[key]
-        for field in ("venue", "journal_ref", "abstract", "url", "publication_date",
-                      "record_type", "publication_status", "cited_by_count"):
-            if not target.get(field) and record.get(field):
-                target[field] = record[field]
-        target["authors"] = target.get("authors") or record.get("authors") or []
-        target["affiliations"] = sorted(set(target.get("affiliations", [])) |
-                                        set(record.get("affiliations", [])))
-        providers = set(target.get("providers", [target.get("provider", "")]))
-        providers.add(record.get("provider", ""))
-        target["providers"] = sorted(v for v in providers if v)
-        if not target.get("doi") and doi:
-            target["doi"] = doi
-        if not target.get("arxiv_id") and arxiv_id:
-            target["arxiv_id"] = arxiv_id
-        if record.get("provider") in {"crossref", "NASA ADS"} and record.get("venue"):
-            if target.get("arxiv_id"):
-                target["publication_status"] = (
-                    "arXiv preprint plus a separate journal bibliographic record; "
-                    "open the DOI/publisher link to verify the version of record"
-                )
-            else:
-                target["publication_status"] = (
-                    "Journal bibliographic record from Crossref/ADS; metadata alone "
-                    "does not establish peer-review status"
-                )
         if target.get("doi"):
+            aliases[("doi", _normalise_doi(target["doi"]))] = key
             target["url"] = f"https://doi.org/{target['doi']}"
         elif target.get("arxiv_id"):
+            aliases[("arxiv", str(target["arxiv_id"]))] = key
             target["url"] = f"https://arxiv.org/abs/{target['arxiv_id']}"
-    return list(unique.values())
 
+    return list(unique.values())
 
 def literature_query_for_intent(intent: str, detail: str = "") -> str:
     topics = {
