@@ -68,13 +68,19 @@ The existing clustering example documents this workflow:
 - build field-wise random catalogues and project each field;
 - use the Landy–Szalay estimator;
 - compute pair counts on pixelised maps with FFT correlations;
-- estimate errors with jackknife resampling over 4×4 spatial cells per field;
-- convert the angular statistic through a Limber inversion and a specified matter-correlation model.
+- draw five times as many uniform random points as data inside each field's convex hull (an idealised mask, not the true VIS/SPE selection footprint);
+- use the Landy–Szalay estimator with FFT pair counts on pixelised maps;
+- estimate errors from 32 delete-one jackknife realizations (4×4 spatial cells in each of two fields);
+- retain the full delete-one jackknife covariance and correlation matrix between angular bins;
+- fit the fixed-slope amplitude used in the Limber inversion by generalized least squares (GLS) in log space, using the delta-method covariance transformation; also report a free-slope GLS diagnostic;
+- convert the angular statistic through a Limber inversion and a BBKS-shaped matter-correlation model normalized to Planck18 σ_8.
 
-The plotted random catalogues idealise the footprint; the code itself marks large angular scales (> about 3 degrees) as unreliable. Treat the derived real-space correlation length, bias and halo mass as conditional on the catalogue selection, footprint approximation, redshift distribution and matter-correlation prescription. For publication use, the next validation steps are:
-- replace idealised randoms with a survey mask/depth/quality map and randoms sampling the true angular selection;
-- increase jackknife regions and test stability versus region size and field splits;
-- publish the covariance matrix and fit range, not only diagonal error bars;
+The clustering run now writes `quasar_clustering_wtheta_covariance.csv`, `quasar_clustering_wtheta_correlation.png` and `quasar_clustering_assumptions.json`, in addition to the angular correlation table and the derived-parameter summary.
+
+The plotted random catalogues still idealise the footprint; the code itself marks large angular scales (> about 3 degrees) as unreliable. The 32-cell jackknife is a first-look covariance, not a complete survey covariance. Treat the derived real-space correlation length, bias and halo mass as conditional on the catalogue selection, footprint approximation, redshift distribution and matter-correlation prescription. For publication use, the next validation steps are:
+- replace idealised convex-hull randoms with a random catalogue sampled from a survey mask/depth/quality map and spatially varying spectroscopic completeness;
+- test stability versus jackknife cell size, field splits and alternative random realizations;
+- test the covariance conditioning and fit stability (including eigenvalue truncation/regularisation sensitivity);
 - test sensitivity to redshift selection and candidate contamination;
 - compare Limber inversion against forward modelling of the observed angular statistic.
 
