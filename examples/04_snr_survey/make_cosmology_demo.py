@@ -55,6 +55,26 @@ def poisson_interval(counts: np.ndarray, coverage: float = POISSON_COVERAGE):
     return lower, upper
 
 
+def comoving_shell_volumes(edges: np.ndarray, area_deg2: float,
+                            cosmology=Planck18) -> np.ndarray:
+    """Return shell comoving volumes for an assumed survey area.
+
+    Astropy cosmology.comoving_volume is the full-sky enclosed volume. The
+    area fraction is applied exactly once.
+    """
+    if not (0.0 < float(area_deg2) <= FULL_SKY_DEG2):
+        raise ValueError("area_deg2 must be positive and no larger than the full sky")
+    edges = np.asarray(edges, dtype=float)
+    if edges.ndim != 1 or len(edges) < 2 or np.any(np.diff(edges) <= 0):
+        raise ValueError("redshift edges must be a strictly increasing 1-D array")
+    shell_full_sky = np.array([
+        cosmology.comoving_volume(hi).to_value("Gpc**3")
+        - cosmology.comoving_volume(lo).to_value("Gpc**3")
+        for lo, hi in zip(edges[:-1], edges[1:])
+    ])
+    return shell_full_sky * (float(area_deg2) / FULL_SKY_DEG2)
+
+
 def read_h_e_sample(run_dir: Path):
     points = []
     for filename in ("snr_survey_objects.csv", "bright_faint_extremes.csv"):
@@ -117,13 +137,8 @@ def main(argv=None):
 
     # Astropy comoving_volume is the full-sky volume inside z. Convert each
     # shell to the selected solid angle ONCE; do not divide counts by area again.
-    shell_full_sky_gpc3 = np.array([
-        Planck18.comoving_volume(hi).to_value("Gpc**3")
-        - Planck18.comoving_volume(lo).to_value("Gpc**3")
-        for lo, hi in zip(edges[:-1], edges[1:])
-    ])
+    shell_volume_gpc3 = comoving_shell_volumes(edges, args.area_deg2)
     sky_fraction = args.area_deg2 / FULL_SKY_DEG2
-    shell_volume_gpc3 = shell_full_sky_gpc3 * sky_fraction
     density = np.divide(
         counts, shell_volume_gpc3,
         out=np.full_like(shell_volume_gpc3, np.nan, dtype=float),
