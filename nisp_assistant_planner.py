@@ -106,6 +106,7 @@ def plan_request(
     last_snr_dir: str | None = None,
     last_clustering_dir: str | None = None,
     last_example06_dir: str | None = None,
+    last_analysis_intent: str | None = None,
 ) -> ResearchPlan:
     """Turn a short research request into an explainable, reviewable task plan."""
     raw = request.strip()
@@ -119,6 +120,35 @@ def plan_request(
         previous = {"intent": previous_plan.intent, "params": previous_plan.params}
     else:
         previous = previous_plan
+
+    # Literature discovery is a separate action from running science code.
+    # "for this analysis" inherits the currently active/completed workflow.
+    literature_request = _has(
+        text, "paper", "papers", "article", "articles", "literature",
+        "arxiv", "references", "journal studies", "research publications",
+        "have you considered", "related studies",
+    )
+    if literature_request:
+        related_intent = None
+        if previous:
+            related_intent = previous.get("intent")
+        related_intent = related_intent or last_analysis_intent
+        topic_markers = ("for this", "for this analysis", "for these results",
+                         "related to this", "on this topic", "relevant to the research")
+        if related_intent and _has(text, *topic_markers):
+            query = f"Euclid astronomy cosmology methods relevant to {related_intent.replace('_', ' ')}"
+        else:
+            query = raw
+        return ResearchPlan(
+            "literature_search",
+            "Find relevant scientific literature",
+            "I will search arXiv, OpenAlex and Crossref, deduplicate matching records, and show bibliographic details, the abstract's method note, and why each result may be useful. NASA ADS is added when ADS_API_TOKEN is configured.",
+            {"query": query, "related_intent": related_intent, "max_results": 7},
+            warnings=[
+                "An arXiv record is a preprint unless a journal reference/version of record is separately established.",
+                "Method notes are taken from indexed abstracts, not a full-text critical review. Check each linked paper before transferring its method."
+            ],
+        )
 
     # Short follow-ups inherit the active target/task instead of requiring
     # the user to repeat an OBJ_ID or task description.
