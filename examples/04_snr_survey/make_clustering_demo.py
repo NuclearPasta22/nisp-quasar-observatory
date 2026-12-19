@@ -14,7 +14,7 @@ Method:
      archive (~540k rows, 0.05-wide redshift bins to respect the 50k-row
      TAP cap), cached to quasar_clustering_sample.csv;
   2. splits the sky into the two disjoint Q1 fields (Fornax, EDF-North),
-     projects each field gnomonically, and draws 3x uniform randoms inside
+     projects each field gnomonically, and draws 5x uniform randoms inside
      each field's convex hull;
   3. measures w(theta) with the Landy-Szalay estimator, pair counts done
      with FFT correlations of the pixelised maps (the only tractable way to
@@ -318,8 +318,8 @@ fig_cov, ax_cov = plt.subplots(figsize=(8.0, 6.8), constrained_layout=True)
 image_cov = ax_cov.imshow(w_corr, origin="lower", cmap="coolwarm",
                           vmin=-1.0, vmax=1.0, interpolation="nearest")
 ax_cov.set_title("Jackknife correlation between angular bins")
-ax_cov.set_xlabel(r"Angular bin index (increasing $\\theta$)")
-ax_cov.set_ylabel(r"Angular bin index (increasing $\\theta$)")
+ax_cov.set_xlabel(r"Angular bin index (increasing $\theta$)")
+ax_cov.set_ylabel(r"Angular bin index (increasing $\theta$)")
 ax_cov.set_xticks(np.arange(NB))
 ax_cov.set_yticks(np.arange(NB))
 ax_cov.set_xticklabels([f"{v:.2g}" for v in theta_mid], rotation=60, ha="right", fontsize=7)
@@ -328,6 +328,80 @@ fig_cov.colorbar(image_cov, ax=ax_cov, label="Correlation coefficient")
 fig_cov.savefig(corr_path, dpi=170)
 plt.close(fig_cov)
 print("wrote quasar_clustering_wtheta_correlation.png")
+
+clustering_assumptions = {
+    "release": RELEASE.upper(),
+    "catalogue": f"{RELEASE}.spectro_zcatalog_spe_qso_candidates",
+    "selection": {
+        "spectroscopic_rank": 1,
+        "redshift_window": [Z_LO, Z_HI],
+        "redshift_bin_width": Z_BIN,
+        "sample": "Euclid Q1 SPE quasar-candidate rows; candidate contaminants and selection inhomogeneities may dilute/distort clustering."
+    },
+    "footprint": {
+        "fields": ["Fornax", "EDF-North"],
+        "random_catalogues": f"{N_RANDOM_MULT}x uniform randoms within per-field convex hulls",
+        "warning": "Convex-hull randoms idealise the real survey mask, depth, detector gaps, quality cuts and spatially varying spectroscopic completeness."
+    },
+    "estimator": "Landy-Szalay: (DD - 2 DR + RR) / RR",
+    "pair_count_method": "FFT correlations of pixelised projected field maps",
+    "jackknife": {
+        "cells_per_field": JK_GRID * JK_GRID,
+        "n_fields": len(fields),
+        "n_realizations": n_cells,
+        "covariance": "(N-1)/N * sum[(w_j - mean_jackknife)(w_j - mean_jackknife)^T]",
+        "missing_bins": "Bins that are not finite in every jackknife realization are excluded from covariance/fit rather than pairwise-filled."
+    },
+    "fit": {
+        "angular_range_deg": [FIT_LO, FIT_HI],
+        "fixed_gamma_for_limber": GAMMA_FIXED,
+        "amplitude_method": fit_method,
+        "log_covariance": "Delta-method: Cov[ln(w_i),ln(w_j)] ~= Cov[w_i,w_j]/(w_i w_j)",
+        "free_gamma_diagnostic": "Two-parameter GLS fit to ln(w) vs ln(theta) using the same jackknife log covariance.",
+        "fit_chi2_fixed_gamma": chi2_fixed,
+        "fit_chi2_free_gamma": chi2_free,
+    },
+    "cosmology_and_halo_model": {
+        "background_cosmology": "Astropy Planck18",
+        "matter_power_spectrum": "BBKS transfer-function shape with Sugiyama baryon-corrected shape parameter",
+        "normalisation": {"sigma8": SIGMA8, "n_s": NS_S},
+        "limber": "Limber inversion with measured candidate dN/dz and fixed gamma",
+        "bias_scale_h_inv_Mpc": R_BIAS,
+        "halo_mass_model": "Sheth-Tormen halo bias relation",
+    },
+    "systematic_limitations": [
+        "Candidate catalogue contamination and inhomogeneous target selection can dilute or distort w(theta).",
+        "Convex-hull random catalogues do not model the detailed Euclid survey mask or depth/quality selection.",
+        "Jackknife covariance from 32 spatial cells is a first-look estimate and should be stress-tested against cell size and field splits.",
+        "Large angular scales above approximately 3 degrees are treated as systematics-limited in the figure.",
+        "The derived r0, bias and halo mass are conditional on the adopted redshift distribution, fixed slope, BBKS matter model and selection assumptions; they are not a complete cosmological likelihood."
+    ],
+    "method_references": [
+        {
+            "citation": "Landy & Szalay (1993), Bias and variance of angular correlation functions, ApJ 412, 64.",
+            "doi": "10.1086/172900",
+            "method_used": "Landy-Szalay angular two-point estimator used for w(theta)."
+        },
+        {
+            "citation": "Laurent et al. (2017), Clustering of quasars in SDSS-IV eBOSS: study of potential systematics and bias determination.",
+            "arxiv": "1705.04718",
+            "method_used": "Comparison/context for quasar clustering and target-selection systematics; not used as the Euclid survey mask."
+        },
+        {
+            "citation": "Planck Collaboration (2020), Planck 2018 results. VI. Cosmological parameters, A&A 641, A6.",
+            "doi": "10.1051/0004-6361/201833910",
+            "method_used": "Planck18 background cosmology and sigma8 normalisation context."
+        },
+        {
+            "citation": "Bardeen et al. (1986), The statistics of peaks of Gaussian random fields.",
+            "doi": "10.1086/164143",
+            "method_used": "BBKS transfer-function shape used in the approximate matter power spectrum."
+        }
+    ]
+}
+with (run_dir / "quasar_clustering_assumptions.json").open("w", encoding="utf-8") as fh:
+    json.dump(clustering_assumptions, fh, indent=2)
+print("wrote quasar_clustering_assumptions.json")
 
 # --------------------------------------------------------------------------
 # 3. power-law fit + Limber inversion + bias + halo mass
@@ -616,6 +690,9 @@ with open(run_dir / "quasar_clustering_results.csv", "w", newline="") as fh:
     w.writerow(["chi2_free_gamma_GLS", f"{chi2_free:.6g}"])
     w.writerow(["amplitude_fit_method", fit_method])
     w.writerow(["gamma_fixed", GAMMA_FIXED])
+    w.writerow(["jackknife_covariance_file", "quasar_clustering_wtheta_covariance.csv"])
+    w.writerow(["jackknife_correlation_figure", "quasar_clustering_wtheta_correlation.png"])
+    w.writerow(["assumptions_file", "quasar_clustering_assumptions.json"])
     w.writerow(["r0_h_inv_Mpc", f"{r0:.3f}"])
     w.writerow(["bias_at_8_h_inv_Mpc", f"{b_q:.3f}"])
     w.writerow(["halo_mass_h_inv_Msun", f"{m_halo:.3e}"])
