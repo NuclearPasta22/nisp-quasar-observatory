@@ -13,6 +13,7 @@ from typing import Any
 
 import streamlit as st
 from nisp_assistant_planner import is_confirmation, plan_request
+from nisp_literature import literature_query_for_intent, search_literature
 
 ROOT = Path(__file__).resolve().parent
 WORKBENCH = ROOT / "nisp_quasar_workbench.py"
@@ -40,6 +41,7 @@ PLAN_LABELS = {
     "lens_snr_survey": "Lens sensitivity survey",
     "faint_tail": "Faint-tail spectral inspection",
     "bright_faint": "Bright/faint comparison",
+    "literature_search": "Scientific literature search",
 }
 
 
@@ -64,6 +66,9 @@ def init_state() -> None:
         "last_log": "",
         "last_return_code": None,
         "last_release": "q1",
+        "last_analysis_intent": None,
+        "literature_results": None,
+        "auto_literature": True,
         "run_counter": 0,
     }
     for key, value in defaults.items():
@@ -77,6 +82,77 @@ def new_run_dir(label: str) -> Path:
     path = RUNS_ROOT / f"{stamp}_{label}"
     path.mkdir(parents=True, exist_ok=False)
     return path
+
+
+def run_literature_search(query: str, *, related_intent: str | None = None) -> dict[str, Any]:
+    """Search and persist an auditable set of academic metadata records."""
+    with st.spinner("Searching arXiv, OpenAlex and Crossref…"):
+        result = search_literature(query, max_results=7)
+    result["related_intent"] = related_intent
+    st.session_state["literature_results"] = result
+    last_run_dir = st.session_state.get("last_run_dir")
+    if last_run_dir:
+        try:
+            path = Path(last_run_dir)
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "literature_suggestions.json").write_text(
+                __import__("json").dumps(result, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+    return result
+
+
+def render_literature_results(result: dict[str, Any] | None) -> None:
+    if not result:
+        return
+    papers = result.get("papers") or []
+    st.markdown("### Have you considered these papers?")
+    st.caption(
+        "Ranked metadata matches. The method note is taken from the indexed abstract, "
+        "not a full-text verification; open the source record before relying on it."
+    )
+    if not papers:
+        st.info("No matching records were returned. Try a more specific topic, or check the provider messages below.")
+    for index, paper in enumerate(papers, start=1):
+        with st.container(border=True):
+            st.write(f"{index}. {paper.get('title') or 'Untitled record'}")
+            authors = paper.get("authors") or []
+            author_line = ", ".join(authors[:4]) + (" et al." if len(authors) > 4 else "")
+            venue = paper.get("venue") or "Venue not reported"
+            date = paper.get("publication_date") or "Date not reported"
+            st.caption(f"{author_line or 'Authors not reported'} · {date} · {venue}")
+            st.caption(
+                f"Record: {paper.get('publication_status', 'Status not established')} · "
+                f"Provider: {', '.join(paper.get('providers') or [paper.get('provider', 'unknown')])}"
+            )
+            identifiers = []
+            if paper.get("doi"):
+                identifiers.append("DOI: " + paper["doi"])
+            if paper.get("arxiv_id"):
+                identifiers.append("arXiv: " + paper["arxiv_id"])
+            if identifiers:
+                st.caption(" · ".join(identifiers))
+            if paper.get("has_leiden_affiliation"):
+                st.caption("Leiden affiliation appears in the indexed authorship metadata.")
+            if paper.get("requested_venue_match"):
+                st.caption("Matches at least one requested venue/institution preference.")
+            st.markdown("**Method note from indexed abstract**")
+            st.write(paper.get("method_excerpt") or "No abstract method note returned.")
+            st.markdown("**Why it may be relevant**")
+            st.write(paper.get("why_relevant") or "Relevance needs manual assessment.")
+            if paper.get("url"):
+                st.link_button("Open publication / preprint record", paper["url"])
+    errors = result.get("provider_errors") or []
+    if errors:
+        with st.expander("Provider messages"):
+            for error in errors:
+                st.warning(error)
+    st.caption(
+        "Search providers: " + ", ".join(result.get("providers") or []) +
+        (" · results read from local cache" if result.get("from_cache") else "")
+    )
 
 
 def add_object_arguments(command: list[str], params: dict[str, Any]) -> None:
@@ -366,7 +442,9 @@ def execute_plan(plan_data: dict[str, Any]) -> None:
     st.session_state["last_run_dir"] = str(output_dir if return_code == 0 else run_dir)
     st.session_state["last_log"] = log
     st.session_state["last_return_code"] = return_code
+    st.session_state["last_analysis_intent"] = plan_data.get("intent")
     st.session_state["show_latest_results"] = True
+    st.session_state["literature_results"] = None
     st.session_state["run_counter"] += 1
     if return_code == 0:
         message = f"Finished successfully. The output is saved in {st.session_state['last_run_dir']}."
@@ -374,6 +452,25 @@ def execute_plan(plan_data: dict[str, Any]) -> None:
         message = f"The analysis stopped with an error (exit status {return_code}). The console log is available below and in {run_dir}."
     st.session_state["messages"].append({"role": "assistant", "content": message})
     st.session_state["pending_plan"] = None
+    if return_code == 0 and st.session_state.get("auto_literature", True):
+        try:
+            query = literature_query_for_intent(plan_data.get("intent", ""))
+            literature = run_literature_search(
+                query, related_intent=plan_data.get("intent")
+            )
+            count = len(literature.get("papers") or [])
+            st.session_state["messages"].append({
+                "role": "assistant",
+                "content": (
+                    f"I also found {count} potentially relevant scholarly records. "
+                    "I’ve listed the source, publication status and method notes below."
+                ),
+            })
+        except Exception as exc:
+            st.session_state["messages"].append({
+                "role": "assistant",
+                "content": f"The analysis completed, but the optional literature lookup failed: {exc}",
+            })
 
 
 def show_plan(plan_data: dict[str, Any]) -> None:
@@ -428,6 +525,11 @@ with st.sidebar:
     st.caption("Your local Euclid/NISP research workspace")
     release = st.radio("Default Euclid release", ["Q1", "DR1"], horizontal=True, index=0)
     st.session_state["last_release"] = release.lower()
+    auto_literature = st.checkbox(
+        "Suggest papers after analyses", value=st.session_state.get("auto_literature", True),
+        help="After a successful run, search academic metadata and show a short reading list.",
+    )
+    st.session_state["auto_literature"] = auto_literature
     st.divider()
     st.markdown("### Attach spectra")
     uploads = st.file_uploader(
@@ -503,8 +605,27 @@ if prompt:
                 last_snr_dir=st.session_state.get("last_snr_dir"),
                 last_clustering_dir=st.session_state.get("last_clustering_dir"),
                 last_example06_dir=st.session_state.get("last_example06_dir"),
+                last_analysis_intent=st.session_state.get("last_analysis_intent"),
             )
             plan_data = asdict(plan)
+            if plan.intent == "literature_search":
+                try:
+                    result = run_literature_search(
+                        plan.params.get("query", prompt),
+                        related_intent=plan.params.get("related_intent"),
+                    )
+                    count = len(result.get("papers") or [])
+                    st.session_state["pending_plan"] = None
+                    response = (
+                        f"I found {count} potentially relevant records. "
+                        "Have you considered these papers? The list includes source links, "
+                        "publication status and a method note from each indexed abstract."
+                    )
+                except Exception as exc:
+                    st.session_state["pending_plan"] = None
+                    response = f"I couldn't complete the literature search: {exc}"
+                st.session_state["messages"].append({"role": "assistant", "content": response})
+                st.rerun()
             st.session_state["pending_plan"] = plan_data
             if plan.question:
                 response = f"{plan.summary}\n\n{plan.question}"
@@ -527,3 +648,8 @@ if st.session_state.get("show_latest_results") and st.session_state.get("last_ru
     with st.expander("Pipeline console log", expanded=st.session_state.get("last_return_code") != 0):
         st.code(st.session_state.get("last_log", ""), language="text")
     render_output(Path(st.session_state["last_run_dir"]))
+    render_literature_results(st.session_state.get("literature_results"))
+
+elif st.session_state.get("literature_results"):
+    st.divider()
+    render_literature_results(st.session_state.get("literature_results"))

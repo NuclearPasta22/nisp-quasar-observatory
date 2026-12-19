@@ -67,6 +67,32 @@ The assistant remembers the active object/task for short follow-ups in the curre
 
 The parser is intentionally conservative. This first version uses a deterministic natural-language intent router with explicit scientific workflows; it is **not a general-purpose LLM chatbot** and does not invent arbitrary Python analyses. Unsupported or ambiguous requests are sent back as clarifying questions. The planner is unit-tested in CI and kept separate from the scientific pipeline so it can later be expanded or replaced without rewriting the analysis code.
 
+## Ask for literature
+
+The assistant can search for research references directly in the chat:
+
+```text
+Have you got papers on denoising Euclid VIS images?
+```
+
+```text
+Have you considered relevant papers for this analysis?
+```
+
+```text
+Find Nature and MNRAS papers about quasar clustering and bias.
+```
+
+The sidebar option **Suggest papers after analyses** enables a short automatic reading list after a successful pipeline run. The search uses arXiv, OpenAlex and Crossref; NASA ADS is added when `ADS_API_TOKEN` is configured. Results are cached for seven days. Each item includes its metadata source, authors/date/venue when indexed, DOI/arXiv ID, abstract-derived method note, and the reason it matched. OpenAlex affiliation data can flag Leiden-linked authors when present.
+
+The search does not scrape every publisher or university web page, and index coverage/affiliations are incomplete. An arXiv item is not peer reviewed by virtue of being on arXiv. Journal metadata is a bibliographic record, not a guarantee of peer-review status. The method note is from the indexed abstract, not a full-text critical review. See [LITERATURE_SEARCH.md](LITERATURE_SEARCH.md).
+
+## VIS images and cosmology plots
+
+The VIS cutout action keeps the archive FITS and raw PNG and creates a separate PSF-matched display companion, a same-stretch quality-comparison figure and a processing JSON. The filtered view is for visual inspection only; it has a broader effective PSF and must not be used for photometry, morphology, astrometry, weak-lensing shapes or lens modelling. See [VIS_IMAGE_PROCESSING.md](VIS_IMAGE_PROCESSING.md).
+
+The Q1 quasar-candidate cosmology figure now uses a corrected comoving shell-volume normalisation, exact Poisson count intervals and an assumptions JSON. Its density is explicitly an observed, selection-incomplete candidate density under a configurable nominal area. It is not a completeness-corrected luminosity function. Example 07 writes a lens-method assumptions manifest; its SIS/point-mass curves are model scenarios, not a measured lens optical depth. See [COSMOLOGY_PLOTTING.md](COSMOLOGY_PLOTTING.md).
+
 ## Scientific safeguards
 
 - A template-matched redshift is a candidate, not an automatically adopted spectroscopic redshift.
@@ -88,4 +114,4 @@ Each newly launched task is stored under `assistant_runs/<timestamp>_<task>/`. T
 python -m streamlit run nisp_local_assistant.py
 ```
 
-No LLM service or API key is required for this initial deterministic chat interface.
+No LLM service or API key is required. The core scholarly providers are also keyless; NASA ADS is optional and requires an ADS token. The chat planner remains deterministic and routes only supported research workflows.
