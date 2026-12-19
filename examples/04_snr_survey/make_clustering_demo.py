@@ -35,6 +35,7 @@ Run:
     python examples/04_snr_survey/make_clustering_demo.py snr_run
 """
 import csv
+import json
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,11 @@ from scipy.special import gammaln
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from astropy.cosmology import Planck18  # noqa: E402
 from nisp_quasar_workbench import _tap_sync_csv  # noqa: E402
+from nisp_cosmology_statistics import (  # noqa: E402
+    correlation_from_covariance,
+    generalized_least_squares,
+    jackknife_covariance,
+)
 
 RELEASE = "q1"
 Z_LO, Z_HI = 0.9, 1.9
@@ -280,7 +286,8 @@ for fid in range(len(fields)):
         w_jk.append(landy_szalay(jk_cell=(fid, cid)))
 w_jk = np.array(w_jk)
 n_cells = len(w_jk)
-w_err = np.sqrt((n_cells - 1) / n_cells * np.sum((w_jk - w_full) ** 2, axis=0))
+w_cov, w_err, covariance_valid = jackknife_covariance(w_jk, min_valid_fraction=1.0)
+w_corr = correlation_from_covariance(w_cov)
 print(f"jackknife ({n_cells} cells) done in {time.time() - t0:.0f}s")
 
 theta_mid = np.sqrt(THETA_BINS[:-1] * THETA_BINS[1:])
@@ -293,18 +300,81 @@ with open(run_dir / "quasar_clustering_wtheta.csv", "w", newline="") as fh:
                     int(FIT_LO <= t <= FIT_HI)])
 print("wrote quasar_clustering_wtheta.csv")
 
+# Preserve the complete jackknife covariance so downstream fits can use
+# cross-bin correlations rather than treating angular bins as independent.
+covariance_path = run_dir / "quasar_clustering_wtheta_covariance.csv"
+covariance_header = ["theta_deg"] + [f"cov_theta_{value:.6g}_deg" for value in theta_mid]
+with covariance_path.open("w", newline="") as fh:
+    writer = csv.writer(fh)
+    writer.writerow(covariance_header)
+    for theta, row in zip(theta_mid, w_cov):
+        writer.writerow([f"{theta:.8g}"] + [
+            f"{value:.12g}" if np.isfinite(value) else "" for value in row
+        ])
+print("wrote quasar_clustering_wtheta_covariance.csv")
+
+corr_path = run_dir / "quasar_clustering_wtheta_correlation.png"
+fig_cov, ax_cov = plt.subplots(figsize=(8.0, 6.8), constrained_layout=True)
+image_cov = ax_cov.imshow(w_corr, origin="lower", cmap="coolwarm",
+                          vmin=-1.0, vmax=1.0, interpolation="nearest")
+ax_cov.set_title("Jackknife correlation between angular bins")
+ax_cov.set_xlabel(r"Angular bin index (increasing $\\theta$)")
+ax_cov.set_ylabel(r"Angular bin index (increasing $\\theta$)")
+ax_cov.set_xticks(np.arange(NB))
+ax_cov.set_yticks(np.arange(NB))
+ax_cov.set_xticklabels([f"{v:.2g}" for v in theta_mid], rotation=60, ha="right", fontsize=7)
+ax_cov.set_yticklabels([f"{v:.2g}" for v in theta_mid], fontsize=7)
+fig_cov.colorbar(image_cov, ax=ax_cov, label="Correlation coefficient")
+fig_cov.savefig(corr_path, dpi=170)
+plt.close(fig_cov)
+print("wrote quasar_clustering_wtheta_correlation.png")
 
 # --------------------------------------------------------------------------
 # 3. power-law fit + Limber inversion + bias + halo mass
 # --------------------------------------------------------------------------
 fit_mask = ((theta_mid >= FIT_LO) & (theta_mid <= FIT_HI)
-            & np.isfinite(w_full) & (w_full > 0) & (w_err > 0))
+            & np.isfinite(w_full) & (w_full > 0) & (w_err > 0)
+            & covariance_valid)
+fit_indices = np.flatnonzero(fit_mask)
 lt = np.log(theta_mid[fit_mask])
 lw = np.log(w_full[fit_mask])
-sig = w_err[fit_mask] / w_full[fit_mask]
-gamma_fit = 1.0 - float(np.polyfit(lt, lw, 1)[0])
-A_w_deg = float(np.exp(np.sum((lw + (GAMMA_FIXED - 1.0) * lt) / sig ** 2)
-                       / np.sum(1.0 / sig ** 2)))
+fit_cov_w = w_cov[np.ix_(fit_indices, fit_indices)]
+# Delta-method conversion from covariance of w(theta) to covariance of
+# ln(w): C_ln(w)[ij] ~= C_w[ij] / (w_i w_j).
+fit_cov_log = fit_cov_w / np.outer(w_full[fit_mask], w_full[fit_mask])
+# Report a free-slope diagnostic with full covariance.
+free_design = np.column_stack([np.ones_like(lt), lt])
+try:
+    beta_free, cov_free, chi2_free = generalized_least_squares(
+        free_design, lw, fit_cov_log
+    )
+    gamma_fit = 1.0 - float(beta_free[1])
+    gamma_fit_err = float(np.sqrt(max(0.0, cov_free[1, 1])))
+except (ValueError, np.linalg.LinAlgError):
+    gamma_fit = 1.0 - float(np.polyfit(lt, lw, 1)[0])
+    gamma_fit_err = float("nan")
+    chi2_free = float("nan")
+
+# The Limber calculation below retains the project's documented fixed
+# gamma=1.8 convention, but estimates A_w with generalized least squares.
+fixed_design = np.ones((lt.size, 1), dtype=float)
+fixed_values = lw - (1.0 - GAMMA_FIXED) * lt
+try:
+    beta_fixed, cov_fixed, chi2_fixed = generalized_least_squares(
+        fixed_design, fixed_values, fit_cov_log
+    )
+    ln_aw = float(beta_fixed[0])
+    ln_aw_var = float(cov_fixed[0, 0])
+    fit_method = "generalized least squares using full delete-one jackknife covariance"
+except (ValueError, np.linalg.LinAlgError):
+    sig = w_err[fit_mask] / w_full[fit_mask]
+    weights = 1.0 / np.square(sig)
+    ln_aw = float(np.sum(weights * fixed_values) / np.sum(weights))
+    ln_aw_var = float(1.0 / np.sum(weights))
+    chi2_fixed = float("nan")
+    fit_method = "diagonal jackknife fallback; covariance GLS was not numerically available"
+A_w_deg = float(np.exp(ln_aw))
+A_w_deg_err = float(A_w_deg * np.sqrt(max(0.0, ln_aw_var)))
 A_w = A_w_deg * (180.0 / np.pi) ** (1.0 - GAMMA_FIXED)  # radian units
 
 
@@ -539,7 +609,12 @@ with open(run_dir / "quasar_clustering_results.csv", "w", newline="") as fh:
     w.writerow(["area_hull_deg2", f"{sum(f.hull_area for f in fields):.2f}"])
     w.writerow(["z_eff", f"{z_eff:.4f}"])
     w.writerow(["A_w_deg", f"{A_w_deg:.5f}"])
-    w.writerow(["gamma_fit_free", f"{gamma_fit:.3f}"])
+    w.writerow(["A_w_deg_error_jackknife_GLS", f"{A_w_deg_err:.6g}"])
+    w.writerow(["gamma_fit_free_GLS", f"{gamma_fit:.3f}"])
+    w.writerow(["gamma_fit_free_error_GLS", f"{gamma_fit_err:.6g}"])
+    w.writerow(["chi2_fixed_gamma_GLS", f"{chi2_fixed:.6g}"])
+    w.writerow(["chi2_free_gamma_GLS", f"{chi2_free:.6g}"])
+    w.writerow(["amplitude_fit_method", fit_method])
     w.writerow(["gamma_fixed", GAMMA_FIXED])
     w.writerow(["r0_h_inv_Mpc", f"{r0:.3f}"])
     w.writerow(["bias_at_8_h_inv_Mpc", f"{b_q:.3f}"])
@@ -549,8 +624,9 @@ print("wrote quasar_clustering_results.csv")
 print("\n== summary ==")
 print(f"sample: {len(ra):,} candidates, "
       f"{sum(f.hull_area for f in fields):.1f} deg^2 hull area")
-print(f"w(theta): A_w = {A_w_deg:.4f} deg^(1-gamma), free-slope gamma = "
-      f"{gamma_fit:.2f}")
+print(f"w(theta): A_w = {A_w_deg:.4f} +/- {A_w_deg_err:.4f} "
+      f"deg^(1-gamma), free-slope gamma = {gamma_fit:.2f} +/- {gamma_fit_err:.2f}")
+print(f"amplitude fit: {fit_method}; chi2(fixed gamma)={chi2_fixed:.2f}")
 print(f"cosmology (Planck18, Limber): r0 = {r0:.2f} h^-1 Mpc, b = {b_q:.2f}, "
       f"M_halo = {m_halo:.1e} h^-1 Msun at z_eff = {z_eff:.3f}")
 print("literature anchors: Laurent+17 b=2.45+-0.05 @ z=1.55 | "
