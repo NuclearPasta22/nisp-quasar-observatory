@@ -37,6 +37,10 @@ STOP_WORDS = {
     "its", "more", "our", "paper", "papers", "relevant", "research", "that",
     "the", "their", "these", "this", "through", "with", "using", "what",
     "which", "would", "could", "should", "how", "method", "methods",
+    "find", "search", "show", "suggest", "article", "articles", "literature",
+    "arxiv", "nature", "mnras", "ras", "leiden", "observatory", "university",
+    "journal", "journals", "publication", "publications", "related",
+    "considered", "consider", "have", "yet", "this", "analysis",
 }
 
 
@@ -403,6 +407,41 @@ def _why_relevant(query: str, paper: dict[str, Any]) -> str:
     return "The paper was returned by the academic search provider for this query. Check the abstract and data scope before transferring its method."
 
 
+def _query_preferences(query: str) -> tuple[str, dict[str, bool]]:
+    """Remove request/venue words from topical search terms, retain preferences."""
+    lower = query.lower()
+    words = set(re.findall(r"[a-z]+", lower))
+    preferences = {
+        "nature": "nature" in words,
+        "mnras_ras": bool({"mnras", "ras"} & words)
+        or "monthly notices" in lower
+        or "royal astronomical society" in lower,
+        "leiden": "leiden" in words,
+    }
+    terms = [t for t in re.findall(r"[A-Za-z0-9.+-]+", lower)
+             if len(t) > 1 and t not in STOP_WORDS and not t.isdigit()]
+    topic = " ".join(dict.fromkeys(terms)).strip()
+    return topic or query, preferences
+
+
+def _venue_preference_match(paper: dict[str, Any], preferences: dict[str, bool]) -> bool:
+    venue_text = " ".join([
+        str(paper.get("venue") or ""),
+        str(paper.get("journal_ref") or ""),
+    ]).lower()
+    affiliations = " ".join(paper.get("affiliations") or []).lower()
+    requested = []
+    if preferences.get("nature"):
+        requested.append("nature" in venue_text)
+    if preferences.get("mnras_ras"):
+        requested.append(any(t in venue_text for t in (
+            "monthly notices", "mnras", "royal astronomical society",
+        )))
+    if preferences.get("leiden"):
+        requested.append("leiden" in affiliations)
+    return bool(requested) and any(requested)
+
+
 def _score(query: str, paper: dict[str, Any]) -> float:
     query_tokens = _tokens(query)
     title_tokens = _tokens(paper.get("title", ""))
@@ -494,6 +533,7 @@ def search_literature(
     query = _clean(query)
     if not query:
         return {"query": query, "papers": [], "provider_errors": ["Empty search query."]}
+    topic_query, preferences = _query_preferences(query)
     limit = max(1, min(int(max_results), 15))
     providers = ["arxiv", "openalex", "crossref"]
     if os.getenv("ADS_API_TOKEN"):
@@ -511,24 +551,38 @@ def search_literature(
     records: list[dict[str, Any]] = []
     errors = []
     provider_calls = [
-        ("arXiv", lambda: _search_arxiv(query, limit)),
-        ("OpenAlex", lambda: _search_openalex(query, limit)),
-        ("Crossref", lambda: _search_crossref(query, limit)),
+        ("arXiv", lambda: _search_arxiv(topic_query, limit)),
+        ("OpenAlex", lambda: _search_openalex(topic_query, limit)),
+        ("Crossref", lambda: _search_crossref(topic_query, limit)),
     ]
     if os.getenv("ADS_API_TOKEN"):
-        provider_calls.append(("NASA ADS", lambda: _search_ads(query, limit)))
-    for label, call in provider_calls:
+        provider_calls.append(("NASA ADS", lambda: _search_ads(topic_query, limit)))
+
+    # Provider calls are independent. Execute concurrently so one slow index
+    # does not make the entire local chat wait for every provider timeout.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def safe_call(item):
+        label, call = item
         try:
-            records.extend(call())
-        except (urllib.error.URLError, TimeoutError, ValueError, ET.ParseError,
-                KeyError, TypeError) as exc:
-            errors.append(f"{label}: {type(exc).__name__}: {exc}")
+            return label, call(), None
         except Exception as exc:
-            errors.append(f"{label}: {type(exc).__name__}: {exc}")
+            return label, [], f"{label}: {type(exc).__name__}: {exc}"
+
+    with ThreadPoolExecutor(max_workers=len(provider_calls)) as pool:
+        provider_results = list(pool.map(safe_call, provider_calls))
+    for label, papers_from_provider, error in provider_results:
+        records.extend(papers_from_provider)
+        if error:
+            errors.append(error)
 
     papers = _merge_records(records)
     for paper in papers:
-        paper["relevance_score"] = round(_score(query, paper), 4)
+        venue_match = _venue_preference_match(paper, preferences)
+        paper["requested_venue_match"] = venue_match
+        paper["relevance_score"] = round(
+            min(1.0, _score(topic_query, paper) + (0.12 if venue_match else 0.0)), 4
+        )
         paper["method_excerpt"] = _method_excerpt(paper.get("abstract", ""))
         paper["why_relevant"] = _why_relevant(query, paper)
         paper["has_leiden_affiliation"] = any(
@@ -544,9 +598,12 @@ def search_literature(
         )
     papers.sort(key=lambda p: (p["relevance_score"], p.get("year") or 0), reverse=True)
     papers = papers[:limit]
-    _cache_put(db_path, cache_key, papers)
+    if not errors:
+        _cache_put(db_path, cache_key, papers)
     return {
         "query": query,
+        "search_terms": topic_query,
+        "venue_preferences": preferences,
         "papers": papers,
         "provider_errors": errors,
         "from_cache": False,
