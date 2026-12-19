@@ -13,6 +13,10 @@ python -m streamlit run nisp_local_assistant.py
 
 On Windows, run `install_nisp_assistant.bat` once and then `run_nisp_assistant.bat`. See [LOCAL_ASSISTANT.md](LOCAL_ASSISTANT.md) for conversational examples, supported research tasks, safeguards, and output locations. The first version uses a deterministic intent router rather than an LLM; all scientific calculations remain in the original repository scripts. Each task records its commands and console output under `assistant_runs/`.
 
+## VIS, cosmology figures and paper discovery
+
+The workbench now creates a separate display-only PSF-matched VIS view and a raw-vs-filtered quality figure; the calibrated FITS remains unchanged. Q1 candidate-density plotting has a corrected shell-volume normalisation and explicit Poisson intervals/selection caveats. The lens S/N example writes a machine-readable assumptions manifest. The chat can search arXiv/OpenAlex/Crossref and optionally NASA ADS, then show source links and abstract-derived method notes. Read [VIS_IMAGE_PROCESSING.md](VIS_IMAGE_PROCESSING.md), [COSMOLOGY_PLOTTING.md](COSMOLOGY_PLOTTING.md), and [LITERATURE_SEARCH.md](LITERATURE_SEARCH.md) for the methods and limitations.
+
 ## Install
 
 Use Python 3.10+ and install the dependencies:
