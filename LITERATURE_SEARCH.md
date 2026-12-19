@@ -46,7 +46,7 @@ Set environment variables before launching Streamlit. Do not commit credentials 
 
 - Results are cached for seven days in \`assistant_runs/literature_cache.sqlite3\`.
 - Records are deduplicated by DOI first, arXiv identifier second, and normalized title/year as a fallback.
-- The ranker weights title overlap most strongly, then abstract overlap, recency and a small citation-count bonus.
+- The ranker weights title overlap most strongly, then abstract overlap, recency and a small citation-count bonus. Explicit Nature/MNRAS/RAS venue preferences and Leiden affiliation preferences add a ranking bonus; they are not strict provider-side filters, so inspect the displayed venue/affiliation before treating a result as satisfying the request.
 - The exact abstract returned by the provider is retained in the local cache; the displayed method note is a short excerpt chosen from the abstract.
 - The local run can save the displayed result set as \`literature_suggestions.json\` next to the analysis output.
 
