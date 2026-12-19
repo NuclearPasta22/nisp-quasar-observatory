@@ -258,7 +258,6 @@ def psf_matched_display(
         )
         bg_method = f"source-masked sigma-clipped mesh ({box_size}px boxes)"
 
-    residual = np.where(good, image - bg, 0.0)
     if rms is not None and np.shape(rms) == image.shape:
         noise = np.asarray(rms, dtype=float)
         good &= np.isfinite(noise) & (noise > 0)
@@ -266,12 +265,14 @@ def psf_matched_display(
         noise_method = "per-pixel RMS plane"
         noise_level = float(np.nanmedian(noise[good])) if good.any() else float("nan")
     else:
-        noise_level = _robust_sigma(residual[good])
+        residual_for_noise = np.where(good, image - bg, np.nan)
+        noise_level = _robust_sigma(residual_for_noise[good])
         if not np.isfinite(noise_level) or noise_level <= 0:
             raise ValueError("No RMS plane and no robust residual noise estimate")
         variance = np.where(good, noise_level ** 2, 0.0)
         noise_method = "robust MAD of background-subtracted valid pixels"
 
+    residual = np.where(good, image - bg, 0.0)
     radius = max(2, int(np.ceil(4.0 * sigma_pixels)))
     coords = np.arange(-radius, radius + 1, dtype=float)
     g = np.exp(-0.5 * (coords / sigma_pixels) ** 2)
@@ -314,3 +315,92 @@ def psf_matched_display(
             "Use official RMS/flag/background products for quantitative work; this fallback background model is for presentation only.",
         ),
     )
+
+
+def render_vis_quality_figure(
+    fits_path: str | Path,
+    output_path: str | Path,
+    *,
+    psf_fwhm_arcsec: float = 0.16,
+    box_size: int = 32,
+) -> dict[str, Any]:
+    """Save raw-vs-filtered display panels and a diagnostic significance map.
+
+    All science measurements must still use the original FITS science plane.
+    The two brightness panels intentionally share one stretch derived from the
+    unfiltered background-subtracted pixels.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from astropy.wcs import WCS
+    from astropy.wcs.utils import proj_plane_pixel_scales
+
+    planes = load_vis_planes(fits_path)
+    header = planes.header
+    pixel_scale = None
+    for key in ("CD1_1", "CDELT1"):
+        value = header.get(key)
+        if value is not None:
+            pixel_scale = abs(float(value)) * 3600.0
+            break
+    if pixel_scale is None:
+        try:
+            pixel_scale = float(np.mean(np.abs(proj_plane_pixel_scales(WCS(header))))) * 3600.0
+        except Exception as exc:
+            raise ValueError(f"Cannot determine VIS pixel scale from FITS WCS: {exc}") from exc
+    result = psf_matched_display(
+        planes.science, background=planes.background, rms=planes.rms,
+        valid=planes.valid, psf_fwhm_arcsec=psf_fwhm_arcsec,
+        pixel_scale_arcsec=pixel_scale, box_size=box_size,
+    )
+    source_values = result.background_subtracted[result.valid]
+    lo, hi = np.nanpercentile(source_values, [1.0, 99.5])
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        raise ValueError("VIS cutout has no usable display contrast")
+
+    fig, axes = plt.subplots(1, 3, figsize=(15.0, 5.2))
+    fig.subplots_adjust(left=0.025, right=0.99, bottom=0.18, top=0.82, wspace=0.08)
+    axes[0].imshow(result.background_subtracted, origin="lower", cmap="gray",
+                   vmin=lo, vmax=hi, interpolation="nearest")
+    axes[0].set_title("Background-subtracted\n(no smoothing)", fontsize=10)
+    axes[1].imshow(result.psf_matched, origin="lower", cmap="gray",
+                   vmin=lo, vmax=hi, interpolation="nearest")
+    axes[1].set_title("PSF-matched display\n(filtered; same stretch)", fontsize=10)
+    axes[2].imshow(result.significance, origin="lower", cmap="RdBu_r",
+                   vmin=-3.0, vmax=8.0, interpolation="nearest")
+    axes[2].set_title("Filtered significance\n(diagnostic only)", fontsize=10)
+    for ax in axes:
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_color("#777777")
+            spine.set_linewidth(0.7)
+    fig.suptitle(
+        f"Euclid VIS cutout: display-quality comparison "
+        f"(target PSF FWHM {psf_fwhm_arcsec:.2f} arcsec)",
+        fontsize=12, fontweight="bold",
+    )
+    foot = (
+        "Original calibrated FITS is retained unchanged. PSF matching suppresses pixel-scale noise "
+        "but broadens the effective PSF; never measure photometry, morphology, astrometry or lens "
+        "models from the filtered panel. Significance assumes independent pixels."
+    )
+    fig.text(0.03, 0.045, foot, fontsize=8, color="#444444", wrap=True)
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=180, facecolor="white")
+    plt.close(fig)
+    return {
+        "input_fits": str(fits_path),
+        "output_png": str(output_path),
+        "background_method": result.background_method,
+        "noise_method": result.noise_method,
+        "background_level": result.background_level,
+        "noise_level": result.noise_level,
+        "psf_fwhm_arcsec": result.psf_fwhm_arcsec,
+        "pixel_scale_arcsec": result.pixel_scale_arcsec,
+        "kernel_sigma_pixels": result.kernel_sigma_pixels,
+        "valid_fraction": float(np.mean(result.valid)),
+        "caveats": list(result.caveats),
+    }
