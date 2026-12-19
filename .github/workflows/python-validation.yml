@@ -25,7 +25,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements_nisp.txt -r requirements_assistant.txt
       - name: Compile repository Python files
-        run: python -m compileall -q nisp_quasar_workbench.py examples nisp_local_assistant.py nisp_assistant_planner.py nisp_vis_processing.py nisp_literature.py
+        run: python -m compileall -q nisp_quasar_workbench.py examples nisp_local_assistant.py nisp_assistant_planner.py nisp_vis_processing.py nisp_literature.py nisp_cosmology_statistics.py
       - name: Test natural-language planner
         run: python -m unittest discover -s tests -v
       - name: Check workbench command-line interface
