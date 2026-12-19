@@ -1025,8 +1025,88 @@ def main(argv=None):
         "GCQL_null": gcq_null,
     }
 
+    # Persist the model choices and provenance beside the plots. These are
+    # candidate-screening / illustrative SNR calculations, not a measured
+    # lens optical depth or a completeness-corrected lens abundance.
+    assumptions = {
+        "survey": "Euclid DR1 example-6/7 candidate collections",
+        "catalogue_inputs": {
+            "quasar_pairs": "DR1 SPE quasar candidates joined to nearby MER galaxy candidates; pairs searched within 5 arcsec.",
+            "arc_blobs": "Residual-blob candidates produced by the example-6 blind arc search.",
+            "globular_clusters": "Blind GC candidate list and GC alignments from example 6; the committed catalogue is a selected sample, not the full parent detection space.",
+            "fornax_quasars": "DR1 wide SPE rank-0 quasar candidates with z>1.5 within 5 arcmin of NGC 1399."
+        },
+        "classes": {
+            "Q_quasar_galaxy_pairs": {
+                "selection": "Pair separation <5 arcsec; example-6 illustrative lens cut 0.3–2.0 arcsec.",
+                "model": "Singular isothermal sphere (SIS), fiducial velocity dispersion 220 km/s.",
+                "equations": "theta_E from SIS distances; magnification proxy mu=1+2*theta_E/beta for beta>theta_E; SNR proxy scales as sqrt(mu).",
+                "interpretation": "Model-screened close pairs, not confirmed strong lenses or a lensing rate."
+            },
+            "G_arc_residual_blobs": {
+                "selection": "Example-6 residual blobs; dashed 8-sigma threshold is the example's candidate threshold.",
+                "model": "SIS theta_E with sigma=220 km/s and an assumed source redshift z_s=1.5.",
+                "interpretation": "Residual detection SNR depends on the assumed source/lens geometry; source redshift is not individually measured for every blob."
+            },
+            "C_globular_cluster_lenses": {
+                "selection": "Blind GC candidates from example 6.",
+                "model": "Point-mass Einstein radius from the example-6 GC mass–magnitude calibration; weak-lensing approximation (mu-1)~(theta_E/beta)^2.",
+                "source_assumption": "The illustrative per-candidate SNR calculation uses a VIS source magnitude assumption documented in gc_lensing_snrs().",
+                "interpretation": "Predicted lensing SNR proxy; not observed lensing signal."
+            },
+            "compound_GCL_GCQL_GCGL": {
+                "models": "GC point-mass lensing, SIS galaxy-halo lensing, and fixed representative impact parameters; the NGC 1399 halo curve uses sigma=340 km/s and beta=5 arcsec.",
+                "interpretation": "Scenario curves for comparing angular scales and SNR regimes; not measured lens populations."
+            }
+        },
+        "fixed_assumptions": {
+            "sis_sigma_km_s": 220.0,
+            "ngc1399_halo_sigma_km_s": 340.0,
+            "arc_source_redshift": 1.5,
+            "ngc1399_halo_impact_parameter_arcsec": 5.0,
+            "qso_pair_search_radius_arcsec": 5.0,
+            "example6_pair_cut_arcsec": [0.3, 2.0],
+            "gcq_alignment_radius_arcsec": 5.0,
+            "gcq_null_test": "500 position-angle randomisations preserving the GC radial distribution; p-value is conditional on this simplified null construction."
+        },
+        "uncertainty_and_selection": {
+            "poisson_covariance": "Not a full catalogue covariance.",
+            "cosmic_variance": "Not estimated.",
+            "footprint_mask": "The code uses the example-defined search fields/cones; it does not construct an all-DR1 lens-search selection mask.",
+            "completeness": "Example 6 has source-injection completeness tests for its GC luminosity-function exercise; this is not a class-wide completeness function for Q, G, GCQ or compound candidates.",
+            "optical_depth": "Not measured and must not be inferred from these candidate counts without a parent source sample, survey mask, detection completeness, redshift/mass selection and false-positive calibration.",
+            "confirmation": "Candidates require imaging/spectroscopic validation and, for lens claims, lens modelling."
+        },
+        "method_references": [
+            {
+                "citation": "Landy & Szalay (1993), Bias and variance of angular correlation functions, ApJ 412, 64.",
+                "doi": "10.1086/172900",
+                "method_used": "Relevant for future angular pair-correlation/null-statistic design; not used as a lens optical-depth estimator in this script."
+            },
+            {
+                "citation": "He et al. (2018), Globular cluster lensing / Virgo cluster lensing study.",
+                "arxiv": "1707.01849",
+                "method_used": "Motivates the GC point-mass lensing and stacking interpretation; the code's simple per-object SNR remains an illustrative proxy."
+            },
+            {
+                "citation": "Euclid Collaboration (2025), Q1 VIS processing and data products.",
+                "arxiv": "2503.15303",
+                "method_used": "VIS PSF scale and survey depth are used as contextual resolution/SNR assumptions; these do not calibrate the candidate selection."
+            }
+        ],
+        "not_a_measurement": [
+            "The example SNR panels contain SIS/point-mass model predictions and fiducial source assumptions.",
+            "The 0.3–2.0 arcsec pair cut is a heuristic candidate selection, not a confirmed lens definition.",
+            "These outputs do not measure the cosmic strong-lens optical depth, a completeness-corrected lens abundance, or a likelihood for cosmological parameters."
+        ]
+    }
+    with open(run_dir / "lens_snr_method_assumptions.json", "w", encoding="utf-8") as fh:
+        json.dump(assumptions, fh, indent=2)
+    summary["method_assumptions_file"] = "lens_snr_method_assumptions.json"
+
     with open(run_dir / "ex7_summary.json", "w") as fh:
         json.dump(summary, fh, indent=1, default=str)
+    log("wrote lens_snr_method_assumptions.json (models, selections and caveats)")
     log("done.")
 
 
