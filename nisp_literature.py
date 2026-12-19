@@ -158,11 +158,13 @@ def _paper(
     journal_ref = _clean(journal_ref) or None
     if provider == "arxiv":
         status = (
-            f"arXiv record with journal reference: {journal_ref}"
+            f"arXiv record reports journal reference: {journal_ref}; verify the version of record"
             if journal_ref else "arXiv preprint record; arXiv moderation is not peer review"
         )
-    elif venue:
-        status = "Publisher/index metadata record; check the linked version of record"
+    elif provider in {"crossref", "NASA ADS"} and venue:
+        status = "Journal bibliographic record; metadata alone does not establish peer-review status"
+    elif provider == "openalex" and venue:
+        status = "Indexed journal/source record; verify the publisher version and review status"
     else:
         status = "Scholarly-index metadata record; publication status not established"
     abstract_text = _clean(abstract)
@@ -186,11 +188,16 @@ def _paper(
 
 
 def _search_arxiv(query: str, limit: int) -> list[dict[str, Any]]:
-    terms = [t for t in re.findall(r"[A-Za-z0-9]+", query) if len(t) > 2]
-    terms = list(dict.fromkeys(terms))[:5]
+    # Keep the archive query broad enough to find related work. Requiring every
+    # word in a natural-language request (e.g. "Euclid NISP quasar luminosity
+    # function completeness") is too restrictive for title/abstract indexing.
+    # A small OR query maximises recall; the local ranker sorts the results.
+    terms = [t.lower() for t in re.findall(r"[A-Za-z0-9]+", query) if len(t) > 2]
+    terms = [t for t in dict.fromkeys(terms) if t not in STOP_WORDS]
+    terms = terms[:6]
     if not terms:
         return []
-    search_query = " AND ".join(f"all:{term}" for term in terms)
+    search_query = " OR ".join(f"all:{term}" for term in terms)
     params = urllib.parse.urlencode({
         "search_query": search_query,
         "start": 0,
@@ -294,7 +301,7 @@ def _search_crossref(query: str, limit: int) -> list[dict[str, Any]]:
     params = {
         "query.bibliographic": query,
         "rows": str(limit),
-        "select": "DOI,title,author,published,issued,created,container-title,type,URL,abstract",
+        "select": "DOI,title,author,published,published-online,published-print,issued,created,container-title,type,URL,abstract",
     }
     mailto = os.getenv("CROSSREF_MAILTO")
     if mailto:
@@ -335,7 +342,7 @@ def _search_ads(query: str, limit: int) -> list[dict[str, Any]]:
     params = urllib.parse.urlencode({
         "q": query,
         "rows": str(limit),
-        "fl": "title,author,pubdate,pub,doi,identifier,abstract,citation_count,doctype",
+        "fl": "bibcode,title,author,pubdate,pub,doi,identifier,abstract,citation_count,doctype",
         "sort": "date desc",
     })
     url = "https://api.adsabs.harvard.edu/v1/search/query?" + params
