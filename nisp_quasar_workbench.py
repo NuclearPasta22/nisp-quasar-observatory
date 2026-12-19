@@ -1415,7 +1415,7 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
             }
             diagnostics_path = out_png.with_name(out_png.stem + "_processing.json")
             diagnostics_path.write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
-        except (RuntimeError, ValueError) as exc:
+        except (RuntimeError, ValueError, TypeError) as exc:
             print(f"  WARNING: VIS display filtering skipped ({exc}); rendering raw pixels",
                   file=sys.stderr)
     finite = np.isfinite(data)
@@ -1561,7 +1561,7 @@ def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
                 print(f"  quality comparison written: {quality_png.name}")
             except (RuntimeError, ValueError, OSError) as exc:
                 print(f"  WARNING: VIS quality comparison skipped: {exc}", file=sys.stderr)
-    except (RuntimeError, OSError) as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         print(f"  WARNING: cutout retrieval/render failed: {exc}", file=sys.stderr)
         return None
     print(f"  cutout written: {out_png.name} (+ {out_fits.name}"
