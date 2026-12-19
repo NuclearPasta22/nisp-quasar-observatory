@@ -74,6 +74,40 @@ class LiteratureTests(unittest.TestCase):
         self.assertIn("Landy", lit.literature_query_for_intent("quasar_clustering"))
         self.assertIn("point spread", lit.literature_query_for_intent("vis_denoising"))
 
+    def test_publisher_names_are_preferences_not_topic_keywords(self):
+        topic, preferences = lit._query_preferences(
+            "Find Nature and MNRAS papers about Euclid VIS denoising"
+        )
+        self.assertIn("euclid", topic)
+        self.assertIn("denoising", topic)
+        self.assertNotIn("nature", topic)
+        self.assertNotIn("mnras", topic)
+        self.assertTrue(preferences["nature"])
+        self.assertTrue(preferences["mnras_ras"])
+
+    def test_leiden_affiliation_is_a_ranking_preference(self):
+        topic, preferences = lit._query_preferences(
+            "Find Leiden Observatory papers on strong gravitational lensing"
+        )
+        self.assertIn("gravitational", topic)
+        self.assertTrue(preferences["leiden"])
+        paper = {"venue": "MNRAS", "affiliations": ["Leiden University"]}
+        self.assertTrue(lit._venue_preference_match(paper, preferences))
+
+    def test_arxiv_and_journal_records_merge_provenance(self):
+        preprint = lit._paper(
+            title="Euclid VIS paper", provider="arxiv",
+            arxiv_id="2502.16807", abstract="A method is described.",
+        )
+        journal = lit._paper(
+            title="Euclid VIS paper", provider="crossref",
+            doi="10.1234/example", venue="Nature Astronomy",
+            publication_date="2025-03-01",
+        )
+        merged = lit._merge_records([preprint, journal])
+        self.assertEqual(len(merged), 1)
+        self.assertIn("separate journal bibliographic record", merged[0]["publication_status"])
+
 
 if __name__ == "__main__":
     unittest.main()
