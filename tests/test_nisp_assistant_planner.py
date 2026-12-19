@@ -109,6 +109,20 @@ class PlannerTests(unittest.TestCase):
             [-651989843487383185],
         )
 
+    def test_explicit_literature_request(self):
+        plan = plan_request("Find arXiv and Nature papers about Euclid VIS denoising")
+        self.assertEqual(plan.intent, "literature_search")
+        self.assertIn("Euclid VIS denoising", plan.params["query"])
+
+    def test_literature_followup_uses_last_analysis_context(self):
+        plan = plan_request(
+            "Have you considered relevant papers for this analysis?",
+            last_analysis_intent="quasar_clustering",
+        )
+        self.assertEqual(plan.intent, "literature_search")
+        self.assertEqual(plan.params["related_intent"], "quasar_clustering")
+        self.assertIn("quasar clustering", plan.params["query"])
+
     def test_missing_identifier_is_a_question(self):
         plan = plan_request("Fetch the Euclid spectrum and classify the quasar")
         self.assertIsInstance(plan, ResearchPlan)
