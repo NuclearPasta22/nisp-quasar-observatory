@@ -136,6 +136,8 @@ def render_literature_results(result: dict[str, Any] | None) -> None:
                 st.caption(" · ".join(identifiers))
             if paper.get("has_leiden_affiliation"):
                 st.caption("Leiden affiliation appears in the indexed authorship metadata.")
+            if paper.get("requested_venue_match"):
+                st.caption("Matches at least one requested venue/institution preference.")
             st.markdown("**Method note from indexed abstract**")
             st.write(paper.get("method_excerpt") or "No abstract method note returned.")
             st.markdown("**Why it may be relevant**")
