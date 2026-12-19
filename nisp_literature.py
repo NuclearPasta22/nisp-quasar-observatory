@@ -147,7 +147,7 @@ def _paper(
     affiliations: list[str] | None = None,
 ) -> dict[str, Any]:
     doi = _normalise_doi(doi)
-    arxiv_id = arxiv_id or _arxiv_id(url)
+    arxiv_id = _arxiv_id(arxiv_id) or arxiv_id or _arxiv_id(url)
     if doi:
         canonical_url = f"https://doi.org/{doi}"
     elif arxiv_id:
@@ -376,13 +376,20 @@ def _method_excerpt(abstract: str) -> str:
     if not abstract:
         return "No abstract was returned by the provider; open the source record to inspect the method."
     sentences = re.split(r"(?<=[.!?])\s+", abstract)
-    cues = re.compile(
-        r"\b(we (use|used|develop|present|apply|applied|measure|measured|estimate|estimated|"
-        r"construct|train|fit|model)|method|pipeline|algorithm|estimator|simulation|"
-        r"selection function|completeness|cross-correlation|point spread function|denois)\b",
+    specific = re.compile(
+        r"\b(injection|recovery|selection function|completeness|cross-correlation|"
+        r"point spread function|PSF|denois|wavelet|jackknife|bootstrap|Landy|"
+        r"likelihood|covariance|simulation|estimator|deconvolution|segmentation)\b",
         re.I,
     )
-    selected = next((s for s in sentences if cues.search(s)), sentences[0])
+    generic = re.compile(
+        r"\b(we (use|used|develop|present|apply|applied|measure|measured|estimate|estimated|"
+        r"construct|train|fit|model)|method|pipeline|algorithm)\b",
+        re.I,
+    )
+    selected = next((s for s in sentences if specific.search(s)), None)
+    if selected is None:
+        selected = next((s for s in sentences if generic.search(s)), sentences[0])
     selected = selected.strip()
     return selected[:360] + ("…" if len(selected) > 360 else "")
 
@@ -470,6 +477,7 @@ def literature_query_for_intent(intent: str, detail: str = "") -> str:
         "lens_snr_survey": "strong lens population Einstein radius lensing optical depth selection function",
         "faint_tail": "astronomical low signal to noise spectroscopy quasar spectra",
         "bright_faint": "quasar survey flux limit spectral signal to noise selection effects",
+        "vis_denoising": "Euclid VIS image denoising background noise point spread function wavelet astronomical imaging",
     }
     base = topics.get(intent, "Euclid cosmology galaxy clustering gravitational lensing")
     return (base + " " + detail).strip() if detail else base
