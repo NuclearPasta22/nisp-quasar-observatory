@@ -494,6 +494,17 @@ def _merge_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             target["doi"] = doi
         if not target.get("arxiv_id") and arxiv_id:
             target["arxiv_id"] = arxiv_id
+        if record.get("provider") in {"crossref", "NASA ADS"} and record.get("venue"):
+            if target.get("arxiv_id"):
+                target["publication_status"] = (
+                    "arXiv preprint plus a separate journal bibliographic record; "
+                    "open the DOI/publisher link to verify the version of record"
+                )
+            else:
+                target["publication_status"] = (
+                    "Journal bibliographic record from Crossref/ADS; metadata alone "
+                    "does not establish peer-review status"
+                )
         if target.get("doi"):
             target["url"] = f"https://doi.org/{target['doi']}"
         elif target.get("arxiv_id"):
