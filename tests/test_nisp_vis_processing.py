@@ -30,6 +30,15 @@ class VISProcessingTests(unittest.TestCase):
         self.assertTrue(np.isfinite(result.significance[40:88, 40:88]).any())
         self.assertIn("Display-only", result.caveats[0])
 
+    def test_cr_region_flag_masks_entire_quadrant(self):
+        from nisp_vis_processing import VISImagePlanes
+
+        image = np.ones((8, 8), dtype=float)
+        flags = np.zeros((8, 8), dtype=np.uint16)
+        flags[3, 3] = 512
+        planes = VISImagePlanes(science=image, header={}, flags=flags)
+        self.assertFalse(planes.valid.any())
+
     def test_supplied_rms_and_invalid_mask(self):
         rng = np.random.default_rng(4)
         image = 3.0 + rng.normal(0, 1.0, (64, 64))
