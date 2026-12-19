@@ -1389,15 +1389,13 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     compact sources matters.
     """
     from astropy.wcs import WCS
+    from nisp_vis_processing import load_vis_planes, psf_matched_display
     if style not in ("diagnostic", "showcase"):
         raise ValueError(f"unknown style '{style}' (use 'diagnostic' or 'showcase')")
     show = (style == "showcase")
-    with fits.open(fits_path) as hdul:
-        hdu = next((h for h in hdul if h.data is not None and getattr(h.data, "ndim", 0) == 2), None)
-        if hdu is None:
-            raise RuntimeError("cutout FITS contains no 2-D image HDU")
-        data = np.asarray(hdu.data, dtype=float)
-        header = hdu.header.copy()
+    planes = load_vis_planes(fits_path)
+    data = np.asarray(planes.science, dtype=float)
+    header = planes.header.copy()
     wcs = WCS(header)
     if show:
         # journal showcase: the target must sit at the centre of the frame.
@@ -1414,11 +1412,16 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
                 half = int(min(tpx_f, tpy_f, nx - 1 - tpx_f, ny - 1 - tpy_f))
                 if half >= 50:
                     cx0, cy0 = int(round(tpx_f)), int(round(tpy_f))
-                    data = data[cy0 - half:cy0 + half + 1, cx0 - half:cx0 + half + 1]
+                    ys = slice(cy0 - half, cy0 + half + 1)
+                    xs = slice(cx0 - half, cx0 + half + 1)
+                    planes = planes.crop(ys, xs)
+                    data = np.asarray(planes.science, dtype=float)
+                    header = planes.header.copy()
                     if header.get("CRPIX1") is not None:
                         header["CRPIX1"] = float(header["CRPIX1"]) - cx0 + half
                     if header.get("CRPIX2") is not None:
                         header["CRPIX2"] = float(header["CRPIX2"]) - cy0 + half
+                    planes.header = header
                     wcs = WCS(header)
     finite = np.isfinite(data)
     if finite.sum() < 10:
@@ -1427,12 +1430,37 @@ def render_image_cutout(fits_path: Path, ra_deg: float, dec_deg: float,
     if denoise:
         psf_fwhm = 0.16 if collection == "VIS" else 0.20
         try:
-            data, _snr_map, _sig = denoise_vis_snr_map(
-                data, psf_fwhm=psf_fwhm,
-                pix_scale=cutout_pixel_scale_arcsec(header, wcs))
-            denoise_txt = " + denoised (sky + PSF-matched)"
-        except RuntimeError as exc:
-            print(f"  WARNING: denoise skipped ({exc}); rendering raw pixels",
+            pix_scale = cutout_pixel_scale_arcsec(header, wcs)
+            if pix_scale is None or pix_scale <= 0:
+                raise ValueError("the FITS WCS does not provide a valid pixel scale")
+            processed = psf_matched_display(
+                data,
+                background=planes.background,
+                rms=planes.rms,
+                valid=planes.valid,
+                psf_fwhm_arcsec=psf_fwhm,
+                pixel_scale_arcsec=pix_scale,
+            )
+            data = processed.psf_matched
+            denoise_txt = " + display-only PSF-matched (not science pixels)"
+            import json
+            diagnostics = {
+                "input_fits": str(fits_path),
+                "method": "source-masked background subtraction + normalized Gaussian PSF-matched filter",
+                "background_method": processed.background_method,
+                "noise_method": processed.noise_method,
+                "background_level": processed.background_level,
+                "noise_level": processed.noise_level,
+                "psf_fwhm_arcsec": processed.psf_fwhm_arcsec,
+                "pixel_scale_arcsec": processed.pixel_scale_arcsec,
+                "kernel_sigma_pixels": processed.kernel_sigma_pixels,
+                "valid_fraction": float(np.mean(processed.valid)),
+                "caveats": list(processed.caveats),
+            }
+            diagnostics_path = out_png.with_name(out_png.stem + "_processing.json")
+            diagnostics_path.write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
+        except (RuntimeError, ValueError) as exc:
+            print(f"  WARNING: VIS display filtering skipped ({exc}); rendering raw pixels",
                   file=sys.stderr)
     finite = np.isfinite(data)
     vmin, vmax = np.nanpercentile(data[finite], [1.0, 99.5])
@@ -1566,7 +1594,7 @@ def run_image_cutout(spec: Spectrum, output_dir: Path, release: str,
             render_image_cutout(out_fits, spec.ra, spec.dec, out_png_d, obj_label,
                                 collection=instrument, mark_target=mark_target,
                                 denoise=True)
-        except (RuntimeError, OSError) as exc:
+        except (RuntimeError, ValueError, OSError) as exc:
             print(f"  WARNING: denoised companion skipped: {exc}", file=sys.stderr)
             out_png_d = None
     except (RuntimeError, OSError) as exc:
