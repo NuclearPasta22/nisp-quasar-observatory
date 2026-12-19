@@ -31,7 +31,15 @@ class VISImagePlanes:
             if np.issubdtype(flags.dtype, np.integer):
                 # Euclid VIS Flagmap INVALID is bit 0 (value 1). Other bits
                 # are diagnostic and are not assumed to be fatal.
-                valid &= (flags.astype(np.uint64) & 1) == 0
+                flag_values = flags.astype(np.uint64)
+                valid &= (flag_values & 1) == 0
+                # DR1 VIS defines CR_REGION (512) as a quadrant-level
+                # quality warning when >5% of its pixels are cosmic-ray
+                # affected. The DPD recommends excluding such quadrants.
+                # A cutout plane is one detector/quadrant product, so mask
+                # the whole supplied image when this bit is present.
+                if np.any((flag_values & 512) != 0):
+                    valid[:] = False
             else:
                 valid &= flags == 0
         if self.weight is not None:
